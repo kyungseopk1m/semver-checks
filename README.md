@@ -2,6 +2,7 @@
 [![CI](https://github.com/kyungseopk1m/semver-checks/actions/workflows/ci.yml/badge.svg)](https://github.com/kyungseopk1m/semver-checks/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Node.js Version](https://img.shields.io/badge/node-%5E20.0.0%20%7C%7C%20%3E%3D22.0.0-green.svg)](https://nodejs.org/)
+[![kyungseopk1m/semver-checks MCP server](https://glama.ai/mcp/servers/kyungseopk1m/semver-checks/badges/score.svg)](https://glama.ai/mcp/servers/kyungseopk1m/semver-checks)
 
 # semver-checks
 
