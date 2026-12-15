@@ -168,7 +168,10 @@ export function detectDeclaredBump(oldPath: string, newPath: string, ascend = fa
 // the other three exactly, which is what `@changesets/read` does.
 const IGNORED_CHANGESET_FILES = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']);
 
-const FRONTMATTER = /^\s*---\r?\n([\s\S]*?)\r?\n\s*---/;
+// The body may be empty (`changeset --empty` writes `---` twice in a row), and the
+// lazy `??` tries that first: otherwise the match runs on to a `---` rule in the
+// body and reads the prose between as entries.
+const FRONTMATTER = /^\s*---\r?\n((?:[\s\S]*?\r?\n)??)\s*---/;
 
 // One frontmatter entry, split at the first colon. A scoped name has to be
 // quoted for the YAML to parse at all, so both quoted forms are accepted.

@@ -342,6 +342,17 @@ describe('changeset frontmatter the real parser accepts', () => {
     expect(read('cs-dup', '---\n"my-pkg": patch\n"my-pkg": major\n---\n\nBreak.\n')).toBe('major');
   });
 
+  it('reads an empty frontmatter as empty, not up to a rule in the body', () => {
+    // `changeset --empty` writes this shape. The body's `---` rule must not close a
+    // frontmatter that swallows the prose, or the line below would declare a major.
+    const dir = project('cs-empty', {
+      'package.json': pkg('my-pkg', '1.0.0'),
+      '.changeset/empty.md': '---\n---\n\nNo release.\n\nmy-pkg: major\n\n---\n',
+    });
+    expect(detectDeclaredBump(dir, dir)).toEqual({ bump: 'none', source: 'package.json version 1.0.0 -> 1.0.0' });
+    expect(read('cs-empty-crlf', '---\r\n---\r\n\r\nmy-pkg: major\r\n---\r\n')).toBe('none');
+  });
+
   it('ignores an entry outside the frontmatter', () => {
     expect(read('cs-body', '---\n"my-pkg": patch\n---\n\nSee `"my-pkg": major` for why not.\n')).toBe('patch');
   });
