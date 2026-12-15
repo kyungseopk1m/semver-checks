@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Security
+
+- **The MCP server no longer installs a git ref's dependencies unless asked.** Installing can run code from the ref: npm takes its configuration, the `git` program included, from the ref's own `.npmrc`, and npm 10 runs a git dependency's `prepare` script despite `--ignore-scripts`. An MCP caller may be a model handed a ref somebody else wrote, so `semver_compare` and `semver_snapshot` now install a ref only with `installDeps: true`, and say in a new `warnings` field when they did not, since types taken from uninstalled dependencies can read as unresolved. The CLI, the library API and the Action still install a ref, which SECURITY.md now says instead of "does not execute user code".
+
+### Fixed
+
+- **A member whose quotes changed is the same member.** `'content-type'` → `"content-type"`, or `'x'` → `x`, in an interface, object type, class or enum reported a proven `property-removed` plus `required-property-added` and failed `--strict` on a formatter change. Members are now keyed by their name's value, and a name that is not an identifier is shown in double quotes (`Headers."content-type"`). A quoted member also renders under its real name in the probe's scope, so a type equal to an interface with one no longer reads as unrelated to it.
+- **An empty changeset is read as empty.** A frontmatter of two `---` lines, which `changeset --empty` writes, ran on to a `---` rule in the body, and a line there such as `my-pkg: major` was read as a declaration, which could pass `--declared auto` on a real break.
+
 ## [0.17.1] - 2026-11-10
 
 ### Fixed
