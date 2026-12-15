@@ -53,6 +53,8 @@ function renderKey(name: string): string {
   if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) return name;
   if (/^[0-9]+$/.test(name)) return name;
   if (name.startsWith('[')) return name;
+  // Already quoted by the extractor (`memberName`).
+  if (name.startsWith('"')) return name;
   return JSON.stringify(name);
 }
 

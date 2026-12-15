@@ -2334,6 +2334,30 @@ describe('graded confidence', () => {
     expect(after.summary.major).toBe(0);
   });
 
+  it('reads a member whose quotes changed as the same member', () => {
+    // A formatter flipping quote style (`'x'` -> `x`, `'a-b'` -> `"a-b"`) declares
+    // the same members. Keyed by source text it read as removed plus added, both
+    // proven, which failed --strict on a no-op.
+    const report = compareFixture('member-quote-style-noop');
+    expect(report.changes).toEqual([]);
+  });
+
+  it('still sees a quoted member that was renamed', () => {
+    const report = compareFixture('member-quote-style-rename');
+    expect(report.changes.map((c) => [c.kind, c.symbolPath, c.confidence])).toEqual([
+      ['property-removed', 'Headers."content-type"', 'proven'],
+      ['required-property-added', 'Headers."content-typ"', 'proven'],
+    ]);
+  });
+
+  it('renders a quoted member under its own name in the scope', () => {
+    // `Headers` against the same object written inline. Rendered as a member named
+    // with the quotes in it, the scope made the two unrelated and the change proven;
+    // under its real name it grades like the identifier-named equivalent.
+    const report = compareFixture('scope-quoted-member-inline');
+    expect(report.changes.filter((c) => c.confidence === 'proven')).toEqual([]);
+  });
+
   it('round-trips a quoted member name through the scope', () => {
     // A rendered declaration that does not parse is dropped, and a dropped
     // declaration takes the probe back to bailing. `'content-type'` has to come

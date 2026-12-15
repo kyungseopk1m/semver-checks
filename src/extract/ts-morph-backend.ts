@@ -1112,6 +1112,17 @@ function convertFunctionSignatures(node: Node): ApiFunctionSignature[] {
   }];
 }
 
+// `'x'`, `"x"` and `x` declare the same member, as do `1` and `'1'`, so a quoted
+// name is keyed by its value: otherwise a quote-style change reads as a removal
+// plus an addition. A name that is not an identifier keeps double quotes so the
+// rendered declarations still parse.
+function memberName(member: { getName(): string; getNameNode?(): Node }): string {
+  const nameNode = member.getNameNode?.();
+  if (!nameNode || !(Node.isStringLiteral(nameNode) || Node.isNumericLiteral(nameNode))) return member.getName();
+  const value = String(nameNode.getLiteralValue());
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(value) || /^[0-9]+$/.test(value) ? value : JSON.stringify(value);
+}
+
 // Extract the object-type member set shared by interfaces and object-literal
 // type aliases. `node` is any TypeElementMemberedNode (InterfaceDeclaration or
 // TypeLiteralNode); both expose the same getProperties()/getMethods()/
@@ -1121,7 +1132,7 @@ function extractObjectMembers(node: Node): ApiObjectMembers {
   const memberNode = node as any;
   // EDGE-4: use node as context for getText()
   const properties: ApiInterfaceProperty[] = memberNode.getProperties().map((p: any) => ({
-    name: p.getName(),
+    name: memberName(p),
     type: serializeType(p.getType(), node, p.getTypeNode()),
     isOptional: p.hasQuestionToken(),
     isReadonly: p.isReadonly(),
@@ -1134,8 +1145,8 @@ function extractObjectMembers(node: Node): ApiObjectMembers {
   // aliases cannot have accessors, so these accessors are simply empty there.
   const ifaceAccessors = new Map<string, ApiInterfaceProperty>();
   for (const g of memberNode.getGetAccessors?.() ?? []) {
-    ifaceAccessors.set(g.getName(), {
-      name: g.getName(),
+    ifaceAccessors.set(memberName(g), {
+      name: memberName(g),
       type: serializeType(g.getReturnType(), node, g.getReturnTypeNode()),
       isOptional: false,
       isReadonly: true,
@@ -1146,13 +1157,13 @@ function extractObjectMembers(node: Node): ApiObjectMembers {
     const setterType: SerializedType = param
       ? serializeType(param.getType(), node, param.getTypeNode())
       : { text: 'unknown' };
-    const existing = ifaceAccessors.get(s.getName());
+    const existing = ifaceAccessors.get(memberName(s));
     if (existing) {
       existing.isReadonly = false;
       if (setterType.text !== existing.type.text) existing.writeType = setterType;
     } else {
-      ifaceAccessors.set(s.getName(), {
-        name: s.getName(),
+      ifaceAccessors.set(memberName(s), {
+        name: memberName(s),
         type: setterType,
         isOptional: false,
         isReadonly: false,
@@ -1164,7 +1175,7 @@ function extractObjectMembers(node: Node): ApiObjectMembers {
   // Group methods by name to merge overload signatures (getMethods() returns one node per overload)
   const methodMap = new Map<string, ApiInterfaceMethod>();
   for (const m of memberNode.getMethods()) {
-    const methodName = m.getName();
+    const methodName = memberName(m);
     const existing = methodMap.get(methodName);
     if (existing) {
       existing.signatures.push(...convertFunctionSignatures(m));
@@ -1272,7 +1283,7 @@ function convertEnum(name: string, node: Node): ApiEnumSymbol {
   const members: ApiEnumMember[] = node.getMembers().map((m) => {
     const rawValue = m.getValue();
     return {
-      name: m.getName(),
+      name: memberName(m),
       value: rawValue !== undefined ? rawValue : undefined,
     };
   });
@@ -1348,7 +1359,7 @@ function convertClass(name: string, node: Node): ApiClassSymbol {
       m.hasModifier(SyntaxKind.ProtectedKeyword) ||
       m.getName().startsWith('#')
     ) continue;
-    const methodName = m.getName();
+    const methodName = memberName(m);
     const methodKey = `${m.isStatic() ? 'static' : 'instance'}:${methodName}`;
     const existing = classMethodMap.get(methodKey);
     if (existing) {
@@ -1390,7 +1401,7 @@ function convertClass(name: string, node: Node): ApiClassSymbol {
       !p.getName().startsWith('#'),
     )
     .map((p) => ({
-      name: p.getName(),
+      name: memberName(p),
       // EDGE-4: use node as context for getText()
       type: serializeType(p.getType(), node, p.getTypeNode()),
       isOptional: p.hasQuestionToken(),
@@ -1431,8 +1442,8 @@ function convertClass(name: string, node: Node): ApiClassSymbol {
       g.hasModifier(SyntaxKind.ProtectedKeyword) ||
       g.getName().startsWith('#')
     ) continue;
-    accessors.set(`${g.isStatic() ? 'static' : 'instance'}:${g.getName()}`, {
-      name: g.getName(),
+    accessors.set(`${g.isStatic() ? 'static' : 'instance'}:${memberName(g)}`, {
+      name: memberName(g),
       type: serializeType(g.getReturnType(), node, g.getReturnTypeNode()),
       isOptional: false,
       isReadonly: true,
@@ -1445,7 +1456,7 @@ function convertClass(name: string, node: Node): ApiClassSymbol {
       s.hasModifier(SyntaxKind.ProtectedKeyword) ||
       s.getName().startsWith('#')
     ) continue;
-    const key = `${s.isStatic() ? 'static' : 'instance'}:${s.getName()}`;
+    const key = `${s.isStatic() ? 'static' : 'instance'}:${memberName(s)}`;
     const param = s.getParameters()[0];
     const setterType: SerializedType = param
       ? serializeType(param.getType(), node, param.getTypeNode())
@@ -1459,7 +1470,7 @@ function convertClass(name: string, node: Node): ApiClassSymbol {
       if (setterType.text !== existing.type.text) existing.writeType = setterType;
     } else {
       accessors.set(key, {
-        name: s.getName(),
+        name: memberName(s),
         type: setterType,
         isOptional: false,
         isReadonly: false,
