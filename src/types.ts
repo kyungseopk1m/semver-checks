@@ -138,6 +138,11 @@ export interface CompareOptions {
   declared?: DeclaredBump | 'auto';
   entry?: string | string[];
   installDeps?: boolean;
+  // Install a git ref's dependencies in its temp copy (default true). This can run
+  // the ref's code: npm reads the ref's own .npmrc, and npm 10 runs a git
+  // dependency's `prepare` despite --ignore-scripts. The MCP server turns it off
+  // unless `installDeps` is set.
+  installRefDeps?: boolean;
 }
 
 export type SourceRef =

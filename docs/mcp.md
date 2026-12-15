@@ -59,7 +59,7 @@ Both tools declare an `outputSchema` and return the result twice: as `structured
 | `newAs`       | `"path"` \| `"git"` (or `"ref"`) \| `"npm"`                  |          | Force interpretation of `new`                                                           |
 | `declared`    | `"major"` \| `"minor"` \| `"patch"` \| `"none"` \| `"auto"` |          | Grade the bump the release declares, the same gate `--declared` applies on the CLI      |
 | `maxChanges`  | integer                                                    |          | How many changes to include. Defaults to 50                                             |
-| `installDeps` | boolean                                                    |          | Install dependencies before analysis. In a local path with no `node_modules` this runs `npm install --ignore-scripts` there and adds `@types/node`; a git ref is always installed in its temp copy |
+| `installDeps` | boolean                                                    |          | Install dependencies before analysis: `npm install --ignore-scripts` in a local path with no `node_modules` (adding `@types/node`) and in a git ref's temp copy. Without it a git ref is analyzed uninstalled and the result carries a `warnings` entry. Set it only for a ref you trust: installing can run that ref's code |
 
 A `name@version` that is not an existing path resolves to npm on its own, so comparing a working tree against the published release needs no checkout:
 
@@ -86,7 +86,7 @@ The message text reads `Error: [code] message`. The `Error: ` prefix is what it 
 | `pathAs`      | `"path"` \| `"git"` (or `"ref"`) \| `"npm"` |          | Force interpretation of `path`                          |
 | `detail`      | boolean                         |          | Return each symbol's full type shape instead of its kind             |
 | `maxBytes`    | integer                         |          | Byte budget for the returned symbols. Defaults to 40000              |
-| `installDeps` | boolean                         |          | Install dependencies before analysis. In a local path with no `node_modules` this runs `npm install --ignore-scripts` there and adds `@types/node`; a git ref is always installed in its temp copy |
+| `installDeps` | boolean                         |          | Install dependencies before analysis: `npm install --ignore-scripts` in a local path with no `node_modules` (adding `@types/node`) and in a git ref's temp copy. Without it a git ref is analyzed uninstalled and the result carries a `warnings` entry. Set it only for a ref you trust: installing can run that ref's code |
 
 The three source forms are the same ones `semver_compare` takes, so `zod@4.4.0` snapshots from the registry without a checkout.
 

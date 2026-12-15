@@ -44,7 +44,7 @@ function assertUsable(snapshot: ApiSnapshot, source: SourceRef): void {
 }
 
 export async function compare(options: CompareOptions): Promise<SemverReport> {
-  const { oldSource, newSource, entry, installDeps = false, declared } = options;
+  const { oldSource, newSource, entry, installDeps = false, installRefDeps = true, declared } = options;
 
   let oldPath: string;
   let newPath: string;
@@ -76,10 +76,10 @@ export async function compare(options: CompareOptions): Promise<SemverReport> {
 
     // npm tarballs already bundle their built artifacts and declarations, so only
     // git refs (raw checkouts) and opt-in local paths need a dependency install.
-    if (oldSource.type === 'git' || installDeps) {
+    if ((oldSource.type === 'git' && installRefDeps) || installDeps) {
       await ensureProjectDeps(oldPath);
     }
-    if (newSource.type === 'git' || installDeps) {
+    if ((newSource.type === 'git' && installRefDeps) || installDeps) {
       await ensureProjectDeps(newPath);
     }
 

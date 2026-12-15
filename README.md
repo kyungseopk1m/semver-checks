@@ -336,6 +336,7 @@ interface CompareOptions {
   newSource: SourceRef;
   entry?: string | string[]; // Optional: specify one or more entry points
   installDeps?: boolean; // Optional: install deps on both sides before analyzing
+  installRefDeps?: boolean; // Optional: install a git ref's deps in its temp copy (default true; runs code from the ref)
   declared?: DeclaredBump | "auto"; // Optional: grade the bump this release declares
 }
 
@@ -432,7 +433,7 @@ semver-checks can compare two published npm releases directly (`compare pkg@x pk
 3. **Classify**: Assign each diff a `major`, `minor`, or `patch` severity
 4. **Report**: Return a structured `SemverReport` with the recommended bump and per-change details
 
-For git ref comparisons, the ref is extracted to a temporary directory via `git archive`, dependencies are installed there, and the directory is cleaned up afterwards. For npm specs, the published tarball is downloaded with `npm pack` and extracted to a temporary directory, with no dependency install, because the tarball already bundles its build output. Local path comparisons install nothing by default. `--install-deps` (or `installDeps: true`) overrides that and runs the install on both sides whatever their source kind — it is there for the local-path case, which is the only one that needs it.
+For git ref comparisons, the ref is extracted to a temporary directory via `git archive`, dependencies are installed there, and the directory is cleaned up afterwards. That install can run code from the ref (npm reads the ref's own `.npmrc`, and npm 10 runs a git dependency's `prepare` script despite `--ignore-scripts`), so compare only refs you trust; the MCP server skips it unless asked, see [SECURITY.md](SECURITY.md#security-scope). For npm specs, the published tarball is downloaded with `npm pack` and extracted to a temporary directory, with no dependency install, because the tarball already bundles its build output. Local path comparisons install nothing by default. `--install-deps` (or `installDeps: true`) overrides that and runs the install on both sides whatever their source kind — it is there for the local-path case, which is the only one that needs it.
 
 ## FAQ
 

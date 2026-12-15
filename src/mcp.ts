@@ -146,6 +146,12 @@ function gateFor(report: SemverReport) {
   return { strict: verdict({ strict: true }), strictReview: verdict({ strictReview: true }) };
 }
 
+// A caller here may be a model passing a ref somebody else wrote, so a ref is not
+// installed unless asked: installing it runs that ref's code (see installDeps).
+const UNINSTALLED_REF =
+  'The git ref was analyzed without installing its dependencies, so types it takes from them can read as ' +
+  'unresolved and a change through them can be missed. Pass installDeps: true for a ref you trust.';
+
 function forAgent(report: SemverReport, maxChanges: number): Record<string, unknown> {
   const ordered = [...report.changes].sort((a, b) => changeRank(a) - changeRank(b));
   const gate = gateFor(report);
@@ -243,6 +249,8 @@ const OMITTED = {
   required: ['count', 'total', 'note'],
 };
 
+const WARNINGS = { type: 'array', items: { type: 'string' } };
+
 // Both tools read a source and write nothing to it, except that `installDeps`
 // installs into a local path, so neither can honestly claim read-only.
 const ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
@@ -291,7 +299,7 @@ const TOOLS = [
         },
         installDeps: {
           type: 'boolean',
-          description: 'Install dependencies before analysis. In a local path with no node_modules this runs "npm install --ignore-scripts" in that directory, and adds @types/node there if it is missing. Only a local path needs it: a git ref is always installed in its temp copy.',
+          description: 'Install dependencies before analysis: "npm install --ignore-scripts" in a local path with no node_modules (adding @types/node there if it is missing), and in the temp copy of a git ref. Without it a git ref is analyzed uninstalled, so types it takes from its dependencies can read as unresolved and the result carries a warning. Set it only for a ref you trust: the install reads the ref\'s own .npmrc, which can make npm run a program from the ref, and npm 10 also runs a git dependency\'s prepare script despite --ignore-scripts.',
           default: false,
         },
       },
@@ -352,6 +360,7 @@ const TOOLS = [
           required: ['declared', 'source', 'required', 'suggested', 'verdict'],
         },
         omitted: OMITTED,
+        warnings: WARNINGS,
       },
       required: ['recommended', 'changes', 'summary', 'gate'],
     },
@@ -391,7 +400,7 @@ const TOOLS = [
         },
         installDeps: {
           type: 'boolean',
-          description: 'Install dependencies before analysis. In a local path with no node_modules this runs "npm install --ignore-scripts" in that directory, and adds @types/node there if it is missing. Only a local path needs it: a git ref is always installed in its temp copy.',
+          description: 'Install dependencies before analysis: "npm install --ignore-scripts" in a local path with no node_modules (adding @types/node there if it is missing), and in the temp copy of a git ref. Without it a git ref is analyzed uninstalled, so types it takes from its dependencies can read as unresolved and the result carries a warning. Set it only for a ref you trust: the install reads the ref\'s own .npmrc, which can make npm run a program from the ref, and npm 10 also runs a git dependency\'s prepare script despite --ignore-scripts.',
           default: false,
         },
       },
@@ -403,6 +412,7 @@ const TOOLS = [
         // Subpath to symbol name to its kind, or to its full shape under `detail`.
         entrypoints: { type: 'object', additionalProperties: { type: 'object' } },
         omitted: OMITTED,
+        warnings: WARNINGS,
       },
       required: ['entrypoints'],
     },
@@ -464,15 +474,12 @@ export function createMcpServer(): Server {
           const declared = asArgumentError(() => parseDeclaredBump(getOptionalString(args, 'declared')));
           const maxChanges = getOptionalCount(args, 'maxChanges') ?? DEFAULT_MAX_CHANGES;
 
-          const report = await compare({
-            oldSource: resolveSourceInput(oldInput, oldAs),
-            newSource: resolveSourceInput(newInput, newAs),
-            entry,
-            installDeps,
-            declared,
-          });
+          const oldSource = resolveSourceInput(oldInput, oldAs);
+          const newSource = resolveSourceInput(newInput, newAs);
+          const report = await compare({ oldSource, newSource, entry, installDeps, installRefDeps: installDeps, declared });
 
           const result = forAgent(report, maxChanges);
+          if (!installDeps && (oldSource.type === 'git' || newSource.type === 'git')) result.warnings = [UNINSTALLED_REF];
           return {
             content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
             structuredContent: result,
@@ -501,7 +508,7 @@ export function createMcpServer(): Server {
             } else if (source.type === 'git') {
               tmpDir = resolveGitRef(source.ref);
               projectPath = tmpDir;
-              await ensureProjectDeps(projectPath);
+              if (installDeps) await ensureProjectDeps(projectPath);
             } else {
               projectPath = resolvePath(source.path);
               if (installDeps) {
@@ -523,6 +530,7 @@ export function createMcpServer(): Server {
               );
             }
             const result = snapshotForAgent(snapshot, detail, maxBytes);
+            if (!installDeps && source.type === 'git') result.warnings = [UNINSTALLED_REF];
             return {
               content: [{ type: 'text', text: JSON.stringify(result) }],
               structuredContent: result,

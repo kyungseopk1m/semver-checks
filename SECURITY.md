@@ -40,6 +40,12 @@ Send **kks0919@kakao.com**:
 
 ## Security Scope
 
-semver-checks analyzes TypeScript source files with ts-morph and resolves git references to extract API snapshots. It does **not** execute user code.
+semver-checks analyzes TypeScript declarations with ts-morph. It does not run the analyzed package, with one exception: dependency installs.
 
-The primary security surface is the git reference resolution path (`src/resolve/`), which uses `git archive` with validated ref inputs. If you identify a way to bypass ref validation or cause unexpected code execution, please report it.
+- **The CLI and the library API install a git ref's dependencies** in its temporary copy (`npm install --ignore-scripts`). That can run code from the ref. npm reads the ref's own `.npmrc`, which can name the program npm runs as `git` and re-enable git dependencies where npm disables them (npm 12). npm 10, which Node 20 and 22 bundle, also runs a git dependency's `prepare` script despite `--ignore-scripts` (npm 11.21 does not). Compare only refs you trust there. A GitHub Action that compares the base branch with the pull request's working tree installs only the base branch.
+- **The MCP server does not install a git ref** unless the call sets `installDeps: true`, since its caller may be a model handed a ref somebody else wrote. Without it the result carries a `warnings` entry.
+- **`--install-deps` / `installDeps`** installs on every side it names, including a local path and a published npm tarball, with the same caveat.
+
+Published npm tarballs and local paths are not installed by default.
+
+The other security surface is input resolution (`src/resolve/`): `git archive` and `npm pack` with validated ref and spec inputs, and the extraction of their archives. If you find a way to bypass that validation, to run code without an install, or to read outside the extracted tree, please report it.

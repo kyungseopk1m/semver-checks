@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
@@ -687,6 +690,79 @@ describe('MCP server', () => {
       expect(snapshot.entrypoints['.']).toBeUndefined();
       expect(snapshot.omitted).toMatchObject({ count: 2, total: 2 });
       expect(snapshot.omitted.note).toContain('too small for even one');
+    });
+  });
+
+  // A ref may be one somebody else wrote, and installing it runs its code: npm
+  // takes its configuration, the `git` program included, from a committed .npmrc,
+  // and npm 10 also runs a git dependency's prepare script under --ignore-scripts.
+  // POSIX only: the stand-in is /bin/sh.
+  describe.skipIf(process.platform === 'win32')('a git ref somebody else wrote', () => {
+    const setup = () => {
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'semver-checks-mcp-ref-'));
+      const marker = path.join(repo, 'RAN');
+      const write = (file: string, text: string, mode?: number) => fs.writeFileSync(path.join(repo, file), text, { mode });
+      write('package.json', JSON.stringify({ name: 'p', version: '1.0.0', types: 'index.d.ts', dependencies: { dep: 'git+https://example.invalid/dep.git' } }));
+      write('tsconfig.json', JSON.stringify({ compilerOptions: { strict: true }, files: ['index.d.ts'] }));
+      write('index.d.ts', 'export declare function a(x: string): void;\n');
+      // npm 12 refuses git dependencies by default; the ref's own .npmrc turns that back on.
+      write('.npmrc', 'git=./x.sh\nallow-git=all\n');
+      write('x.sh', `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, 0o755);
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+      git('init', '-q');
+      git('add', '-A');
+      git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x');
+      return { repo, marker };
+    };
+
+    const inRepo = async <T>(repo: string, run: () => Promise<T>): Promise<T> => {
+      const cwd = process.cwd();
+      process.chdir(repo);
+      try {
+        return await run();
+      } finally {
+        process.chdir(cwd);
+      }
+    };
+
+    it('is analyzed without installing it, and says so', async () => {
+      const { repo, marker } = setup();
+      try {
+        const { client } = await createConnectedClient();
+        const compared = await inRepo(repo, () =>
+          client.callTool({ name: 'semver_compare', arguments: { old: 'HEAD', oldAs: 'ref', new: repo } }),
+        );
+        expect(compared.isError).toBeFalsy();
+        expect((compared.structuredContent as any).warnings).toEqual([expect.stringContaining('installDeps: true')]);
+
+        const snapped = await inRepo(repo, () =>
+          client.callTool({ name: 'semver_snapshot', arguments: { path: 'HEAD', pathAs: 'git' } }),
+        );
+        expect(snapped.isError).toBeFalsy();
+        expect((snapped.structuredContent as any).warnings).toEqual([expect.stringContaining('installDeps: true')]);
+
+        expect(fs.existsSync(marker)).toBe(false);
+
+        const paths = await client.callTool({ name: 'semver_compare', arguments: { old: repo, new: repo } });
+        expect((paths.structuredContent as any).warnings).toBeUndefined();
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+    });
+
+    it('is installed when installDeps asks for it', async () => {
+      // Pins that the fixture really runs code once installed, so the test above
+      // cannot pass by the stand-in never being reached.
+      const { repo, marker } = setup();
+      try {
+        const { client } = await createConnectedClient();
+        await inRepo(repo, () =>
+          client.callTool({ name: 'semver_snapshot', arguments: { path: 'HEAD', pathAs: 'git', installDeps: true } }),
+        );
+        expect(fs.existsSync(marker)).toBe(true);
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
     });
   });
 
