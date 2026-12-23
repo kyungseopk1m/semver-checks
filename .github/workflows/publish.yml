@@ -31,6 +31,15 @@ jobs:
             exit 1
           fi
 
+      - name: Verify release notes
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          awk -v v="${tag#v}" '$0 == "## [" v "]" || index($0, "## [" v "] ") == 1 {f=1;next} /^## \[/{f=0} f' CHANGELOG.md > "$RUNNER_TEMP/release-notes.md"
+          if [ ! -s "$RUNNER_TEMP/release-notes.md" ]; then
+            echo "No CHANGELOG section found for $tag" >&2
+            exit 1
+          fi
+
       - name: Install dependencies
         run: npm ci
 
@@ -39,6 +48,11 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Verify frozen benchmarks and compiled entry points
+        run: |
+          npm run gate:check
+          npm run smoke
 
       - name: Package quality check
         run: npm run check
@@ -52,11 +66,6 @@ jobs:
       - name: Create GitHub release
         run: |
           tag="${GITHUB_REF#refs/tags/}"
-          awk -v v="${tag#v}" '$0 == "## [" v "]" || index($0, "## [" v "] ") == 1 {f=1;next} /^## \[/{f=0} f' CHANGELOG.md > release-notes.md
-          if [ ! -s release-notes.md ]; then
-            echo "No CHANGELOG section found for $tag" >&2
-            exit 1
-          fi
-          gh release create "$tag" --title "$tag" --notes-file release-notes.md
+          gh release create "$tag" --title "$tag" --notes-file "$RUNNER_TEMP/release-notes.md"
         env:
           GH_TOKEN: ${{ github.token }}

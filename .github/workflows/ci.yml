@@ -75,6 +75,17 @@ jobs:
         if: runner.os == 'Linux' && matrix.node-version == '24'
         run: npm run check
 
+      - name: Verify frozen benchmark inputs and scoring
+        if: runner.os == 'Linux' && matrix.node-version == '22'
+        run: npm run gate:check
+
+      - name: Compare pinned npm declarations
+        if: runner.os == 'Linux' && matrix.node-version == '22'
+        timeout-minutes: 6
+        env:
+          SEMVER_CHECKS_NETWORK_TESTS: '1'
+        run: npm test -- __test__/dogfood.test.ts
+
       # Dogfood: run semver-checks on itself against the last published release.
       # Deliberately NO --strict: this repo does ship majors, and gating on them
       # would block every PR on a major-prep branch. Without --strict the only
