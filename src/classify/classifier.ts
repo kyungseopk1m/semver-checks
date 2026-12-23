@@ -1,8 +1,15 @@
-import { Project, Node } from 'ts-morph';
+import { gainsCallable, gainsConstantKey, shorterCallback } from './consumer-contracts.js';
+import { versionLiteralUpdate } from './version-metadata.js';
+import { addsNull } from './nullability.js';
+import { buildTypeParamRenameMap, combineRenames, renameTypeText } from './type-renames.js';
+import { alignSignatures, demoteShadowedRequiredParam } from './overloads.js';
+import {
+  type BaseLookups, heritageBaseName, droppedBaseLosesMembers, memberDeclaredByBases,
+  heritageComparisonKey, heritageDisplay, movedOntoABase, namesAnUnresolvedBase, classHeritageChange,
+} from './heritage.js';
 import type { ApiSnapshot, ApiSymbol, ApiFunctionSymbol, ApiInterfaceSymbol, ApiInterfaceProperty, ApiInterfaceMethod, ApiEnumSymbol, ApiClassSymbol, ApiTypeAliasSymbol, ApiVariableSymbol, ApiNamespaceSymbol, ApiTypeParameter, ApiFunctionSignature, ApiIndexSignature } from '../extract/api-snapshot.js';
 import type { ApiChange, Confidence } from '../types.js';
 import { clearVarianceScope, compareTypeText, setVarianceScope, type TypeRelation } from './variance.js';
-import { computeLiteralSpans, isInsideLiteral } from './literal-spans.js';
 import { UNPRINTABLE_SUFFIX } from '../extract/unprintable.js';
 
 // Confidence for a MAJOR emitted from a type-text comparison. The position
@@ -23,101 +30,6 @@ function typeChangeConfidence(relation: TypeRelation | null, position: 'param' |
   if (relation === null) return 'heuristic';
   if (!relation.oldToNew && !relation.newToOld) return 'proven';
   return position === 'invariant' ? 'heuristic' : 'proven';
-}
-
-// Resolve a heritage entry back to the declaration it names, so a clause change can
-// ask what the base actually carried. `extends Foo<T>` names `Foo`; a qualified
-// `ns.Foo` is looked up under its last segment, and anything the snapshot does not
-// hold (a base from another package, or a declaration that is neither an interface
-// nor a class) resolves to undefined.
-//
-// A class is a base like any other: `interface I extends SomeClass` is legal, and so
-// is hoisting a member onto a base class. Resolving only interfaces made both of
-// those unreadable, and the two callers below fail in opposite directions when a
-// base does not resolve — one counts the members as lost, the other counts them as
-// never declared — so the same refactor read as a proven break through whichever
-// caller saw it.
-type BaseDeclaration = ApiInterfaceSymbol | ApiClassSymbol;
-type BaseLookup = (name: string) => BaseDeclaration | undefined;
-
-// The members a base contributes to something that extends it. A class contributes
-// its instance members only: statics live on the constructor object and are not
-// inherited into the instance type an interface extending it gets.
-function baseMemberNames(base: BaseDeclaration): string[] {
-  if (base.kind === 'interface') return [...base.properties.map((p) => p.name), ...base.methods.map((m) => m.name)];
-  return [
-    ...base.properties.filter((p) => !p.isStatic).map((p) => p.name),
-    ...base.methods.filter((m) => !m.isStatic).map((m) => m.name),
-  ];
-}
-interface BaseLookups {
-  old: BaseLookup;
-  new: BaseLookup;
-}
-
-function heritageBaseName(heritage: string): string {
-  const bare = heritage.replace(UNPRINTABLE_SUFFIX, '').split('<')[0].trim();
-  const segments = bare.split('.');
-  return segments[segments.length - 1];
-}
-
-// Does dropping this base actually take something with it? A base with no members
-// carries nothing, and a base whose members the interface now declares itself (or
-// inherits from a base it kept) has been inlined rather than lost. Either way no
-// consumer can tell. A base the snapshot does not hold answers `true`: not having
-// looked is not evidence that nothing left.
-function droppedBaseLosesMembers(
-  heritage: string,
-  lookup: BaseLookup | undefined,
-  stillProvided: (memberName: string) => boolean,
-  seen: Set<string> = new Set(),
-): boolean {
-  const baseName = heritageBaseName(heritage);
-  if (seen.has(baseName)) return false;
-  seen.add(baseName);
-  const base = lookup?.(baseName);
-  if (!base) return true;
-  // Call, construct and index signatures cannot be checked by name, so a base
-  // carrying any of them counts as a loss. On a class the only one of the three that
-  // can exist is an index signature, and a snapshot predating that flag does not know
-  // whether it had one, which is the "not having looked" case and counts as a loss
-  // for the same reason an unresolvable base does.
-  if (
-    base.kind === 'interface'
-      ? (base.callSignatures?.length ?? 0) > 0 ||
-        (base.constructSignatures?.length ?? 0) > 0 ||
-        (base.indexSignatures?.length ?? 0) > 0
-      : base.hasIndexSignature !== false
-  ) {
-    return true;
-  }
-  for (const memberName of baseMemberNames(base)) if (!stillProvided(memberName)) return true;
-  for (const bh of base.heritage ?? []) if (droppedBaseLosesMembers(bh, lookup, stillProvided, seen)) return true;
-  return false;
-}
-
-// Is `memberName` declared by one of these bases, or by one of theirs? Inherited
-// members are deliberately not flattened into `properties`/`methods`, so a member
-// that moved between an interface and a base reads here as a removal on one side
-// and an addition on the other while the consumer sees neither. Resolving the
-// bases is what tells a move from a real change. A base the snapshot does not
-// hold answers `false`: not having looked is not evidence that the member left.
-function memberDeclaredByBases(
-  heritage: string[] | undefined,
-  memberName: string,
-  lookup: BaseLookup | undefined,
-  seen: Set<string> = new Set(),
-): boolean {
-  for (const h of heritage ?? []) {
-    const baseName = heritageBaseName(h);
-    if (seen.has(baseName)) continue;
-    seen.add(baseName);
-    const base = lookup?.(baseName);
-    if (!base) continue;
-    if (baseMemberNames(base).includes(memberName)) return true;
-    if (memberDeclaredByBases(base.heritage, memberName, lookup, seen)) return true;
-  }
-  return false;
 }
 
 // MAJOR kinds whose confidence needs no analysis: the change IS the evidence.
@@ -189,10 +101,18 @@ function invariantTextCompare(
   newRaw: string,
   containerRename: Map<string, string> | null,
   ctx?: { typeParameters: ApiTypeParameter[] },
+  side?: 'read' | 'write',
 ): InvariantCompare {
   const newText = renameTypeText(newRaw, containerRename);
   if (oldText === newText) return { equivalent: true, confidence: 'proven', resolved: true };
   const relation = compareTypeText(oldText, newText, ctx);
+  if (!relation && side === 'read' && gainsCallable(oldText, newText)) {
+    return { equivalent: false, confidence: 'proven', resolved: false };
+  }
+  if (!relation && side && !oldText.includes(UNPRINTABLE_SUFFIX) && !newText.includes(UNPRINTABLE_SUFFIX) &&
+      (side === 'read' ? addsNull(oldText, newText) : addsNull(newText, oldText))) {
+    return { equivalent: false, confidence: 'proven', resolved: false };
+  }
   const equivalent = relation !== null && relation.oldToNew && relation.newToOld;
   return { equivalent, confidence: typeChangeConfidence(relation, 'invariant'), resolved: relation !== null };
 }
@@ -217,144 +137,6 @@ function maybeWrapper(subChanges: ApiChange[]): { confidence: Confidence } | Rec
   const majors = subChanges.filter((c) => c.severity === 'major');
   if (majors.length === 0) return {};
   return { confidence: majors.some((c) => resolveConfidence(c) === 'proven') ? 'proven' : 'heuristic' };
-}
-
-// Build a rename map that lets us treat `<T>(x: T)` and `<S>(x: S)` as the same
-// signature. The map projects each new type-parameter identifier onto its
-// positional old counterpart so that a downstream textual comparison can
-// recognise alpha-equivalent rewrites as no-ops. We bail (`null`) when the
-// arities differ — that is a real generic-arity change and the existing
-// classifier handles it — or when every name already matches.
-function buildTypeParamRenameMap(
-  oldTPs: ApiTypeParameter[],
-  newTPs: ApiTypeParameter[],
-): Map<string, string> | null {
-  if (oldTPs.length !== newTPs.length || oldTPs.length === 0) return null;
-  const map = new Map<string, string>();
-  for (let i = 0; i < oldTPs.length; i++) {
-    if (oldTPs[i].name !== newTPs[i].name) map.set(newTPs[i].name, oldTPs[i].name);
-  }
-  return map.size === 0 ? null : map;
-}
-
-// Combine a container-level rename (e.g. `interface Box<T>` vs `interface Box<S>`)
-// with a signature-local rename so a single `renameTypeText` pass aligns the new
-// text onto the old names across *both* scopes. Container entries whose key is
-// shadowed by a signature-local type-parameter name are dropped — TypeScript's
-// lexical scope makes the inner name win, so the container rename must not
-// reach into a signature body that re-declares the same identifier.
-function combineRenames(
-  containerRename: Map<string, string> | null,
-  sigRename: Map<string, string> | null,
-  sigNames: Set<string>,
-): Map<string, string> | null {
-  const combined = new Map<string, string>();
-  if (containerRename) {
-    for (const [from, to] of containerRename) {
-      if (!sigNames.has(from)) combined.set(from, to);
-    }
-  }
-  if (sigRename) {
-    for (const [from, to] of sigRename) {
-      combined.set(from, to);
-    }
-  }
-  return combined.size === 0 ? null : combined;
-}
-
-// Lexical binders introduce their own scope that a purely textual rename cannot
-// reason about. `infer X` (inside a conditional) and a mapped-type key binder
-// (`[K in ...]`) both declare names that can *shadow* an outer type parameter.
-// Renaming `<S>` to `<T>` in `S extends Array<infer T> ? S : never` yields text
-// identical to the structurally *different* `T extends Array<infer T> ? T :
-// never` — where the branch `T` binds to the `infer` result, not the parameter
-// — which would erase a real breaking change as a fast-path no-op. When a binder
-// is present we therefore decline to rename, so the textual fast-path fails and
-// the comparison falls through to the conservative variance / conditional-guard
-// path (which bails to major for these unresolved generics).
-function hasLexicalBinder(text: string): boolean {
-  const spans = computeLiteralSpans(text);
-  const inferRe = /\binfer\b/gu;
-  let m: RegExpExecArray | null;
-  while ((m = inferRe.exec(text)) !== null) {
-    if (!isInsideLiteral(spans, m.index, m.index + 'infer'.length - 1)) return true;
-  }
-  // Mapped-type key declaration: `[ K in ... ]`. Indexed access (`T[K]`) has no
-  // `in`, and a generic argument list (`Array<T>`) has no brackets, so neither
-  // is matched.
-  const mappedRe = /\[\s*[\p{ID_Start}$_][\p{ID_Continue}$]*\s+in\b/gu;
-  while ((m = mappedRe.exec(text)) !== null) {
-    if (!isInsideLiteral(spans, m.index, m.index)) return true;
-  }
-  return false;
-}
-
-// Wrapper so a bare type text parses as a complete statement; the trailing `)`
-// and `;` close it. The prefix length is subtracted from node offsets to map
-// back onto the original `text`.
-const RENAME_PREFIX = 'type __sc_rename__ = (';
-
-let renameProject: Project | undefined;
-function getRenameProject(): Project {
-  if (!renameProject) {
-    renameProject = new Project({
-      useInMemoryFileSystem: true,
-      compilerOptions: { noEmit: true, skipLibCheck: true },
-    });
-  }
-  return renameProject;
-}
-
-// Apply a type-parameter rename to a serialized type text so that `<T>(x: T)`
-// and `<S>(x: S)` are recognised as the same signature.
-//
-// The rename is AST-based: we parse the type and rewrite *only* identifiers in
-// type-reference position (a `TypeReferenceNode`'s `typeName`). A purely textual
-// substitution cannot tell a type-parameter use apart from an object-type
-// property key (`{ T: number }`), a member-access qualifier (`Lib.T`), or a
-// string literal type (`'T'`) — rewriting any of those fabricates a false
-// equivalence and erases a real breaking change (e.g. a renamed public property
-// key). Those positions are never a `TypeReference` type-name, so the AST walk
-// skips them for free, which also subsumes the old regex's literal-span,
-// member-access, and Unicode-boundary guards.
-//
-// `hasLexicalBinder` still bails: even a structurally correct rename can make
-// the new name collide with an existing `infer` / mapped binder and silently
-// shadow it, so we decline and let the conservative variance / guard path run.
-function renameTypeText(text: string, mapping: Map<string, string> | null): string {
-  if (!mapping || mapping.size === 0) return text;
-  if (hasLexicalBinder(text)) return text;
-
-  const project = getRenameProject();
-  const sourceFile = project.createSourceFile('__sc_rename__.ts', `${RENAME_PREFIX}${text});`, {
-    overwrite: true,
-  });
-  try {
-    const edits: Array<{ start: number; end: number; to: string }> = [];
-    sourceFile.forEachDescendant((node) => {
-      if (!Node.isTypeReference(node)) return;
-      const nameNode = node.getTypeName();
-      // A `QualifiedName` (`Lib.T`) is member access, not a type-parameter use.
-      if (!Node.isIdentifier(nameNode)) return;
-      const to = mapping.get(nameNode.getText());
-      if (to === undefined) return;
-      edits.push({
-        start: nameNode.getStart() - RENAME_PREFIX.length,
-        end: nameNode.getEnd() - RENAME_PREFIX.length,
-        to,
-      });
-    });
-    if (edits.length === 0) return text;
-    // Apply right-to-left so earlier offsets stay valid as we splice.
-    edits.sort((a, b) => b.start - a.start);
-    let result = text;
-    for (const edit of edits) {
-      result = result.slice(0, edit.start) + edit.to + result.slice(edit.end);
-    }
-    return result;
-  } finally {
-    project.removeSourceFile(sourceFile);
-  }
 }
 
 export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): ApiChange[] {
@@ -407,7 +189,15 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
     // here, and the probe already owns a process-wide project singleton.
     setVarianceScope(oldEntries[subpath], newSymbols);
     try {
-      changes.push(...classifySymbolMap(oldEntries[subpath], newSymbols, prefix));
+      const origins = oldSnap.reexports?.[subpath]?.origins;
+      const missing = newSnap.reexports?.[subpath]?.missing;
+      changes.push(...classifySymbolMap(oldEntries[subpath], newSymbols, prefix, name => {
+        // Merged namespace members are flattened to Foo.bar in the snapshot.
+        const root = origins && Object.hasOwn(origins, name) ? name : name.split('.')[0];
+        const chain = origins?.[root];
+        if (!Array.isArray(chain)) return;
+        return missing?.find(m => chain.includes(m.pkg) && (!m.names || m.names.includes(root)))?.pkg;
+      }));
     } finally {
       clearVarianceScope();
     }
@@ -422,17 +212,22 @@ function classifySymbolMap(
   oldSymbols: Record<string, ApiSymbol>,
   newSymbols: Record<string, ApiSymbol>,
   prefix: string,
+  unresolvedOrigin?: (name: string) => string | undefined,
 ): ApiChange[] {
   const changes: ApiChange[] = [];
 
   // Removed exports
   for (const name of Object.keys(oldSymbols)) {
     if (!newSymbols[name]) {
+      const dependency = unresolvedOrigin?.(name);
       changes.push({
         kind: 'export-removed',
         severity: 'major',
         symbolPath: prefix + name,
-        message: `Export '${prefix + name}' was removed`,
+        ...(dependency ? {
+          confidence: 'heuristic' as const,
+          message: `Cannot confirm export '${prefix + name}' because '${dependency}' did not resolve`,
+        } : { message: `Export '${prefix + name}' was removed` }),
         oldValue: oldSymbols[name].kind,
       });
     }
@@ -610,6 +405,13 @@ function typeAliasInterfaceEquivalent(ta: ApiTypeAliasSymbol, iface: ApiInterfac
 const VALUE_KINDS: ReadonlySet<ApiSymbol['kind']> = new Set(['class', 'function', 'variable', 'enum']);
 
 function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbol, bases?: BaseLookups): ApiChange[] {
+  if (oldSym.kind === 'class' && oldSym.valueExport && newSym.kind === 'class' && newSym.typeOnly) {
+    return [{
+      kind: 'export-removed', severity: 'major', symbolPath: name, confidence: 'proven',
+      message: `Class '${name}' is now exported only as a type`,
+      oldValue: 'class', newValue: 'type-only class',
+    }];
+  }
   if (oldSym.kind !== newSym.kind) {
     // A type-alias <-> interface conversion with a structurally equivalent shape
     // is a non-breaking refactor, not an export removal.
@@ -661,8 +463,15 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       return classifyInterfaceChanges(name, oldSym, newSym as ApiInterfaceSymbol, bases);
     case 'enum':
       return classifyEnumChanges(name, oldSym, newSym as ApiEnumSymbol);
-    case 'class':
-      return classifyClassChanges(name, oldSym, newSym as ApiClassSymbol, bases);
+    case 'class': {
+      const next = newSym as ApiClassSymbol;
+      const changes = classifyClassChanges(name, oldSym, next, bases);
+      if (oldSym.typeOnly && next.valueExport) {
+        changes.push({ kind: 'export-added', severity: 'minor', symbolPath: name,
+          message: "Previously type-only class '" + name + "' is now exported as a value" });
+      }
+      return changes;
+    }
     case 'type-alias':
       return classifyTypeAliasChanges(name, oldSym as ApiTypeAliasSymbol, newSym as ApiTypeAliasSymbol);
     case 'variable':
@@ -712,7 +521,7 @@ function classifyTypeParamChanges(
   symbolPath: string,
   oldTPs: ApiTypeParameter[],
   newTPs: ApiTypeParameter[],
-  genericContext: 'callable' | 'type',
+  genericContext: 'callable' | 'class' | 'type',
 ): ApiChange[] {
   const changes: ApiChange[] = [];
 
@@ -761,17 +570,31 @@ function classifyTypeParamChanges(
     const newConstraintRaw = newTPs[i].constraint?.text ?? null;
     const newConstraintForCompare = newConstraintRaw === null ? null : renameTypeText(newConstraintRaw, tpRename);
     if (oldConstraint !== newConstraintForCompare) {
-      changes.push({
-        kind: 'generic-constraint-changed',
-        severity: 'major',
-        symbolPath,
-        message: `Generic constraint on '${oldTPs[i].name}' changed in '${symbolPath}'`,
-        oldValue: oldConstraint ?? '(none)',
-        newValue: newConstraintRaw ?? '(none)',
-        // A bare constraint-text difference; whether it actually narrows the
-        // accepted arguments is not resolved here.
-        confidence: 'heuristic',
-      });
+      const lostCall = Object.entries(oldTPs[i].constraintChecks ?? {}).find(
+        ([args, accepted]) => accepted && newTPs[i].constraintChecks?.[args] === false,
+      )?.[0];
+      // Dependent bounds need a concrete instantiation. Substituting an
+      // arbitrary type parameter in isolation cannot prove inclusion.
+      const tokens = new Set(`${oldConstraint} ${newConstraintForCompare}`.match(/[\w$]+/g));
+      const dependent = oldTPs.some(tp => tokens.has(tp.name));
+      const relation = !dependent
+        ? compareTypeText(oldConstraint ?? 'unknown', newConstraintForCompare ?? 'unknown')
+        : null;
+      if (lostCall || !relation?.oldToNew || !relation.newToOld) {
+        const inferenceRisk = genericContext !== 'type' && oldTPs[i].primitiveConstraint &&
+          !newTPs[i].primitiveConstraint;
+        const relaxed = !lostCall && relation?.oldToNew && !inferenceRisk;
+        changes.push({
+          kind: 'generic-constraint-changed',
+          severity: relaxed ? 'minor' : 'major',
+          symbolPath,
+          message: `Generic constraint on '${oldTPs[i].name}' ${relaxed ? 'relaxed' : 'changed'} in '${symbolPath}'` +
+            (lostCall ? ` (no longer accepts <${lostCall}>)` : ''),
+          oldValue: oldConstraint ?? '(none)',
+          newValue: newConstraintRaw ?? '(none)',
+          confidence: lostCall || (relation && !relation.oldToNew) ? 'proven' : 'heuristic',
+        });
+      }
     }
 
     // Default type arguments. Removing or changing a default breaks consumers
@@ -821,6 +644,14 @@ function classifyTypeParamChanges(
   return changes;
 }
 
+// Compare the subject by position, so changing only its name is harmless.
+function predicateKey(sig: ApiFunctionSignature, rename: Map<string, string> | null = null): string {
+  const p = sig.predicate;
+  if (!p) return '';
+  const subject = p.subject === 'this' ? 'this' : `arg${p.subject}`;
+  return `${p.asserts ? 'asserts ' : ''}${subject}${p.target ? ' is ' + renameTypeText(p.target, rename) : ''}`;
+}
+
 // `extraTypeParameters` supplies the *container* generic scope when the
 // signature is nested inside an interface / class (e.g. `interface Box<T> { f(x: T): T }`).
 // The container parameters are merged into the variance context so bare
@@ -857,7 +688,7 @@ function compareFunctionSignature(
 
   for (let i = oldParams.length; i < newParams.length; i++) {
     const p = newParams[i];
-    if (!p.isOptional && !p.isRest) {
+    if (p.isRest ? (p.restMinLength ?? 0) > 0 : !p.isOptional) {
       changes.push({
         kind: 'required-param-added',
         severity: 'major',
@@ -890,6 +721,25 @@ function compareFunctionSignature(
   for (let i = 0; i < minLen; i++) {
     const oldP = oldParams[i];
     const newP = newParams[i];
+    for (const read of oldP.callbackReads ?? []) {
+      const next = newP.callbackReads?.find(r =>
+        r.callback === read.callback && r.position === read.position && r.field === read.field);
+      if (!next || !next.values.some(value => !read.values.includes(value))) continue;
+      changes.push({
+        kind: 'param-type-changed',
+        severity: 'major',
+        confidence: 'proven',
+        symbolPath: `${symbolPath}.${oldP.name}.${read.callback}.arg${read.position}.${read.field}`,
+        message: `Callback '${read.callback}' can receive new values for '${read.field}' in '${symbolPath}'`,
+        oldValue: read.values.map(v => JSON.stringify(v)).join(' | '),
+        newValue: next.values.map(v => JSON.stringify(v)).join(' | '),
+      });
+    }
+    const lostField = oldP.projection?.defined.find(key => newP.projection?.optional.includes(key));
+    const lostString = oldP.type.text === 'string' && newP.stringOrBuffer;
+    const lostMutation = oldP.readonlyTuple === false && newP.readonlyTuple === true;
+    const nullableElement = oldP.restNulls && newP.restNulls &&
+      ((!oldP.restNulls.null && newP.restNulls.null) || (!oldP.restNulls.undefined && newP.restNulls.undefined));
     // A rest <-> non-rest change rewrites the call-site arity contract (e.g.
     // `f("a", "b")` vs `f(["a", "b"])`), so it is always breaking and takes
     // priority over — and subsumes — any concurrent type change. Only when the
@@ -902,6 +752,33 @@ function compareFunctionSignature(
         message: `Parameter '${oldP.name}' rest modifier changed in '${symbolPath}'`,
         oldValue: oldP.isRest ? `...${oldP.name}: ${oldP.type.text}` : `${oldP.name}: ${oldP.type.text}`,
         newValue: newP.isRest ? `...${newP.name}: ${newP.type.text}` : `${newP.name}: ${newP.type.text}`,
+      });
+    } else if (
+      oldP.isRest &&
+      (newP.restMinLength ?? 0) > (oldP.restMinLength ?? 0) &&
+      // Persisted snapshots from before tuple metadata only have the text.
+      (oldP.restMinLength !== undefined || oldP.type.text !== renameTypeText(newP.type.text, tpRename))
+    ) {
+      changes.push({
+        kind: 'required-param-added',
+        severity: 'major',
+        symbolPath,
+        message: `Rest parameter '${newP.name}' requires more arguments in '${symbolPath}'`,
+        oldValue: oldP.type.text,
+        newValue: newP.type.text,
+      });
+    } else if (lostField !== undefined || lostMutation || lostString || nullableElement) {
+      const reason = lostField !== undefined ? `property '${lostField}' became optional`
+        : lostString ? 'value can now be a Buffer'
+        : lostMutation ? 'tuple became readonly' : 'rest elements gained null or undefined';
+      changes.push({
+        kind: 'param-type-changed',
+        severity: 'major',
+        symbolPath: `${symbolPath}.${oldP.name}`,
+        message: `Reading parameter '${oldP.name}' in '${symbolPath}' changed because its ${reason}`,
+        oldValue: oldP.type.text,
+        newValue: newP.type.text,
+        confidence: 'proven',
       });
     } else if (
       oldP.isOptional &&
@@ -949,12 +826,13 @@ function compareFunctionSignature(
             message: `Parameter '${oldP.name}' type changed in '${symbolPath}'`,
             oldValue: oldP.type.text,
             newValue: newP.type.text,
-            ...gradedConfidence(typeChangeConfidence(relation, 'param')),
+            ...gradedConfidence(!relation && shorterCallback(oldP.type.text, newP.type.text)
+              ? 'proven' : typeChangeConfidence(relation, 'param')),
           });
         }
       }
     }
-    // Rest params are represented as optional in extracted signatures.
+    // Rest tuple arity is handled above.
     // Do not double-report rest changes as optionality changes.
     if (!oldP.isRest && !newP.isRest && !oldP.isOptional && newP.isOptional) {
       changes.push({
@@ -974,10 +852,36 @@ function compareFunctionSignature(
     }
   }
 
+  // Predicates refine the caller before ordinary return variance applies.
   // Return types are covariant: consumers expect the *old* type, so a change is
   // non-breaking only if the new type is still assignable to the old one
   // (narrowing). Equivalent texts are no-ops; undecidable relations stay major.
-  if (oldSig.returnType.text !== renameTypeText(newSig.returnType.text, tpRename)) {
+  if (oldSig.predicate && predicateKey(oldSig) !== predicateKey(newSig, tpRename)) {
+    const prev = oldSig.predicate;
+    const next = newSig.predicate;
+    const sameSubject = next && prev.subject === next.subject && prev.asserts === next.asserts;
+    const relation = sameSubject && prev.target && next.target
+      ? compareTypeText(prev.target, renameTypeText(next.target, tpRename), { typeParameters: oldContextTPs })
+      : null;
+    const retained = new Set(prev.union?.map(m => m.text) ?? [prev.target]);
+    const extended = sameSubject && !oldContextTPs.length && next.union &&
+      [...retained].every(text => next.union?.some(m => m.text === text)) &&
+      next.union.some(m => m.independent && !retained.has(m.text));
+    // Ordinary guards also narrow the false branch. Only an assertion
+    // can safely narrow its target without checking the caller's else arm.
+    if (!relation?.oldToNew || !relation.newToOld) {
+      const narrowed = prev.asserts && relation?.newToOld;
+      changes.push({
+        kind: narrowed ? 'return-type-narrowed' : 'return-type-changed',
+        severity: narrowed ? 'minor' : 'major',
+        symbolPath,
+        message: `Type predicate of '${symbolPath}' ${next ? 'changed' : 'was removed'}`,
+        oldValue: predicateKey(oldSig),
+        newValue: predicateKey(newSig) || newSig.returnType.text,
+        confidence: !next || (relation ? !relation.newToOld : extended) ? 'proven' : 'heuristic',
+      });
+    }
+  } else if (oldSig.returnType.text !== renameTypeText(newSig.returnType.text, tpRename)) {
     const relation = compareTypeText(
       oldSig.returnType.text,
       renameTypeText(newSig.returnType.text, tpRename),
@@ -1073,95 +977,6 @@ function impliedUndefinedCores(text: string): string[] {
   return unwrapped === null ? [core] : [core, unwrapped];
 }
 
-// The fewest arguments any of these signatures can be called with.
-function minRequiredParams(signatures: ApiFunctionSignature[]): number {
-  return signatures.reduce(
-    (min, sig) => Math.min(min, sig.parameters.filter((p) => !p.isOptional && !p.isRest).length),
-    Infinity,
-  );
-}
-
-// Making a parameter required on ONE signature of an overloaded symbol does not
-// take a call form away from anyone, so long as a sibling signature still accepts
-// the old minimum argument count.
-//
-// commander 14.0.2 is the case: it dropped the `?` from the deprecated
-// `outputHelp(cb)` overload while `outputHelp(context?: HelpContext)` sat ahead of
-// it, so `outputHelp()` still resolves. The finding is true of the signature and
-// false of the symbol, and `--strict` should not fail a release over it.
-//
-// A symbol with a single signature is untouched by this without needing a special
-// case: its minimum required count IS that signature's, so making a parameter
-// required always raises it (rxjs 7.8.2's `Subscriber#next` is exactly that, and
-// it must keep failing the gate).
-function demoteShadowedRequiredParam(
-  changes: ApiChange[],
-  oldSignatures: ApiFunctionSignature[],
-  newSignatures: ApiFunctionSignature[],
-): ApiChange[] {
-  if (minRequiredParams(newSignatures) > minRequiredParams(oldSignatures)) return changes;
-  return changes.map((c) =>
-    c.kind === 'required-param-added' ? { ...c, confidence: 'heuristic' as const } : c,
-  );
-}
-
-// Decide which old overload each new overload should be compared against, as a
-// list of `[oldIndex, newIndex]` pairs in declaration order.
-//
-// Pairing by raw array index is correct only while the overload count holds
-// still. Insert one overload at the front and every later signature is diffed
-// against the wrong sibling, which is where the measured false-positive floods
-// come from: ioredis 5.11.1 -> 6.0.0 reported 1251 proven majors, and got
-// 14.6.4 -> 14.6.5 — a published patch — reported 22.
-//
-// So: a minimum-cost, ORDER-PRESERVING alignment (Levenshtein over signature
-// keys; match 0, substitute 1, insert 1, delete 1), with ties broken toward
-// substitution.
-//
-// The tie-break is the load-bearing part. On a pure reorder (`[A,B]` -> `[B,A]`)
-// two substitutions and delete-match-insert both cost 2, and taking
-// substitution reproduces index pairing exactly, so a reorder still reports as
-// the MAJOR it is. That matters because TypeScript resolves an overloaded call
-// against the FIRST matching signature in declaration order and `ReturnType<T>`
-// against the LAST, so reordering changes what consumers get. A set- or
-// multiset-based match erases that distinction; it was tried once, it turned
-// real breaks into PATCH, and it was reverted wholesale. Do not reintroduce it.
-// The reorder fixtures in __test__ pin this behaviour.
-//
-// On an insertion (`[A,B]` -> `[X,A,B]`) one insert costs 1 against three
-// substitutions at 3, so A pairs with A and B with B, and X is simply new.
-function alignSignatures(oldParts: string[][], newParts: string[][]): Array<[number, number]> {
-  const n = oldParts.length;
-  const m = newParts.length;
-  const sub = (i: number, j: number): number => signatureDistance(oldParts[i], newParts[j]);
-  // cost[i][j] = cheapest way to align oldParts[i..] against newParts[j..].
-  const cost: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let j = 0; j <= m; j++) cost[n][j] = m - j;
-  for (let i = 0; i <= n; i++) cost[i][m] = n - i;
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      cost[i][j] = Math.min(cost[i + 1][j + 1] + sub(i, j), cost[i + 1][j] + 1, cost[i][j + 1] + 1);
-    }
-  }
-
-  const pairs: Array<[number, number]> = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    // Substitution is tested first, so a tie resolves to it.
-    if (cost[i][j] === cost[i + 1][j + 1] + sub(i, j)) {
-      pairs.push([i, j]);
-      i++;
-      j++;
-    } else if (cost[i][j] === cost[i + 1][j] + 1) {
-      i++;
-    } else {
-      j++;
-    }
-  }
-  return pairs;
-}
-
 // The comparable pieces of a signature: its type parameter list, each parameter,
 // and its return type.
 function signatureParts(sig: ApiFunctionSignature, rename: Map<string, string> | null = null): string[] {
@@ -1177,32 +992,8 @@ function signatureParts(sig: ApiFunctionSignature, rename: Map<string, string> |
     ...sig.parameters.map(
       (p) => `${p.isRest ? '...' : ''}${p.name}${p.isOptional ? '?' : ''}: ${renameTypeText(p.type.text, rename)}`,
     ),
-    `=> ${renameTypeText(sig.returnType.text, rename)}`,
+    `=> ${predicateKey(sig, rename) || renameTypeText(sig.returnType.text, rename)}`,
   ];
-}
-
-// How different two signatures are: the share of their parts that do not match,
-// with missing positions counted as differing. Exactly 0 only when identical.
-//
-// Grading the substitution cost, rather than charging a flat 1 for any mismatch,
-// is what makes the alignment pick the *closest* sibling when an overload is
-// added. axios 1.17.0 replaced `toJSON(asStrings?: boolean): RawAxiosHeaders`
-// with three overloads; a flat cost ties all three, so the old signature paired
-// with `toJSON(asStrings: true)` and reported a narrowed, newly-required
-// parameter that no consumer ever saw.
-//
-// The clamp keeps the value strictly inside (0, 1) for non-identical signatures.
-// A free substitution would let the alignment pair anything; a substitution
-// costing a full 1 ties with delete-plus-insert and loses the closest-match
-// preference. Staying under 1 also keeps a pure reorder cheaper as a positional
-// substitution than as a delete/insert, which is what keeps a reorder reported as
-// the MAJOR it is.
-function signatureDistance(a: string[], b: string[]): number {
-  const len = Math.max(a.length, b.length);
-  if (len === 0) return 0;
-  let differing = 0;
-  for (let i = 0; i < len; i++) if (a[i] !== b[i]) differing++;
-  return differing === 0 ? 0 : Math.min(0.9, Math.max(0.1, differing / len));
 }
 
 // Canonical text of a call/construct signature, used to compare interface
@@ -1224,7 +1015,7 @@ function signatureKey(sig: ApiFunctionSignature, rename: Map<string, string> | n
   const params = sig.parameters
     .map((p) => `${p.isRest ? '...' : ''}${p.name}${p.isOptional ? '?' : ''}: ${renameTypeText(p.type.text, rename)}`)
     .join(', ');
-  return `${tps ? `<${tps}>` : ''}(${params}) => ${renameTypeText(sig.returnType.text, rename)}`;
+  return `${tps ? `<${tps}>` : ''}(${params}) => ${predicateKey(sig, rename) || renameTypeText(sig.returnType.text, rename)}`;
 }
 
 function indexSignatureKey(ix: ApiIndexSignature, rename: Map<string, string> | null = null): string {
@@ -1242,24 +1033,6 @@ function renameForSignature(
   sig: ApiFunctionSignature,
 ): Map<string, string> | null {
   return combineRenames(containerRename, null, new Set(sig.typeParameters.map((tp) => tp.name)));
-}
-
-// Heritage clause text arrives canonical: the extractor resolves it through the
-// checker rather than slicing source, so author formatting and the equivalent
-// spellings of a type are already gone and no text rewriting belongs here. What is
-// left is what only a list of bases needs. Bases are compared as a set, because
-// listing one twice is the same shape as listing it once and a pure reorder of
-// independent bases changes nothing, and the new side is alpha-renamed onto the old
-// container's scope so `C<T> extends Base<T>` and `C<S> extends Base<S>` agree.
-//
-// Class heritage, when it is extracted, should share this helper and must go through
-// `serializeType` at extraction rather than re-deriving a raw-text comparison.
-function heritageComparisonKey(list: string[], rename: Map<string, string> | null): string {
-  return [...new Set(list.map((h) => renameTypeText(h, rename)))].sort().join(', ');
-}
-
-function heritageDisplay(list: string[]): string {
-  return list.join(', ') || '(none)';
 }
 
 function classifyInterfaceChanges(
@@ -1344,12 +1117,14 @@ function classifyInterfaceChanges(
       optionalAware(newProp.type.text, bothOptional),
       containerRename,
       ifaceCtx,
+      'read',
     );
     const write = invariantTextCompare(
       optionalAware(oldProp.writeType?.text ?? oldProp.type.text, bothOptional),
       optionalAware(newProp.writeType?.text ?? newProp.type.text, bothOptional),
       containerRename,
       ifaceCtx,
+      oldProp.isReadonly ? undefined : 'write',
     );
     if (!read.equivalent || !write.equivalent) {
       const describe = (p: ApiInterfaceProperty): string =>
@@ -1361,7 +1136,9 @@ function classifyInterfaceChanges(
         message: `Property '${propName}' type changed in interface '${name}'`,
         oldValue: describe(oldProp),
         newValue: describe(newProp),
-        ...gradedConfidence(propTypeConfidence(read, write, true)),
+        ...gradedConfidence(!oldProp.writeType && !newProp.writeType &&
+          versionLiteralUpdate(oldProp.type.text, newProp.type.text)
+          ? 'heuristic' : propTypeConfidence(read, write, true)),
       });
     }
     if (oldProp.isOptional && !newProp.isOptional) {
@@ -1411,10 +1188,18 @@ function classifyInterfaceChanges(
     const oldView = viewOf(oldProps.get(memberName), oldMethods.get(memberName));
     const newView = viewOf(newProps.get(memberName), newMethods.get(memberName));
     const ifaceCtx = { typeParameters: oldIf.typeParameters };
-    const read = invariantTextCompare(oldView.typeText, newView.typeText, containerRename, ifaceCtx);
+    // An optional method is serialized as a bare call signature, while the
+    // property can include undefined. Normalize the member, never its result.
+    const bothOptional = oldView.isOptional && newView.isOptional;
+    const read = invariantTextCompare(
+      optionalAware(oldView.typeText, bothOptional),
+      optionalAware(newView.typeText, bothOptional),
+      containerRename,
+      ifaceCtx,
+    );
     const write = invariantTextCompare(
-      oldView.writeText ?? oldView.typeText,
-      newView.writeText ?? newView.typeText,
+      optionalAware(oldView.writeText ?? oldView.typeText, bothOptional),
+      optionalAware(newView.writeText ?? newView.typeText, bothOptional),
       containerRename,
       ifaceCtx,
     );
@@ -1577,22 +1362,23 @@ function classifyInterfaceChanges(
   // multisets: a difference is conservatively major, an identical set a no-op.
   const oldCalls = sortedKeys(oldIf.callSignatures, (s) => signatureKey(s));
   const newCalls = sortedKeys(newIf.callSignatures, (s) => signatureKey(s, renameForSignature(containerRename, s)));
-  if (oldCalls.join('\n') !== newCalls.join('\n')) {
+  const newResults = newIf.callSignatures?.[0]?.callResults;
+  const lostCall = Object.entries(oldIf.callSignatures?.[0]?.callResults ?? {}).find(([key, before]) => {
+    const after = newResults?.[key];
+    return after && compareTypeText(before, after)?.newToOld === false;
+  });
+  if (lostCall || oldCalls.join('\n') !== newCalls.join('\n')) {
     changes.push({
       kind: 'interface-call-signature-changed',
       severity: 'major',
       symbolPath: name,
-      message: `Call signatures of interface '${name}' changed`,
+      message: lostCall
+        ? `Call result of '${name}' changed for ${lostCall[0]} from ${lostCall[1]} to ${newResults?.[lostCall[0]]}`
+        : `Call signatures of interface '${name}' changed`,
       oldValue: oldCalls.join(' | ') || '(none)',
       newValue: newCalls.join(' | ') || '(none)',
-      // Conservative text-multiset comparison (no variance); a difference could be
-      // a safe widening as easily as a break, so it is review-only. The multiset is
-      // built from printed signature text, so it also moves when only a parameter
-      // NAME changes, which is not part of structural assignability and breaks
-      // nobody. Adding an optional trailing parameter is the other safe case every
-      // existing implementer and call site survives. Promoting this was tried and
-      // fires on both.
-      confidence: 'heuristic',
+      // Text alone also moves on harmless renames and trailing optional arguments.
+      confidence: lostCall ? 'proven' : 'heuristic',
     });
   }
 
@@ -1613,6 +1399,15 @@ function classifyInterfaceChanges(
   const oldIndex = sortedKeys(oldIf.indexSignatures, (ix) => indexSignatureKey(ix));
   const newIndex = sortedKeys(newIf.indexSignatures, (ix) => indexSignatureKey(ix, containerRename));
   if (oldIndex.join('\n') !== newIndex.join('\n')) {
+    // A read through an unchanged key must still fit the old value type.
+    // An unmatched or ambiguous key does not establish that direction.
+    const lostRead = oldIf.indexSignatures?.some(previous => {
+      const sameKey = (ix: ApiIndexSignature) => ix.keyType === previous.keyType;
+      const matches = newIf.indexSignatures?.filter(sameKey);
+      if (matches?.length !== 1 || oldIf.indexSignatures?.filter(sameKey).length !== 1) return false;
+      const next = renameTypeText(matches[0].valueType.text, containerRename);
+      return compareTypeText(previous.valueType.text, next, { typeParameters: oldIf.typeParameters })?.newToOld === false;
+    });
     changes.push({
       kind: 'index-signature-changed',
       severity: 'major',
@@ -1620,7 +1415,7 @@ function classifyInterfaceChanges(
       message: `Index signatures of interface '${name}' changed`,
       oldValue: oldIndex.join(' | ') || '(none)',
       newValue: newIndex.join(' | ') || '(none)',
-      confidence: 'heuristic',
+      confidence: lostRead ? 'proven' : 'heuristic',
     });
   }
 
@@ -1679,6 +1474,19 @@ function classifyInterfaceChanges(
             : 'heuristic',
       });
     }
+  }
+
+  for (const field of oldIf.primitiveReads ?? []) {
+    if (!field.primitive) continue;
+    const extra = newIf.primitiveReads?.find(r => r.name === field.name)?.extra;
+    if (!extra) continue;
+    const symbolPath = name + '.' + field.name;
+    const existing = changes.find(c => c.symbolPath === symbolPath && c.kind === 'property-type-changed');
+    if (existing) existing.confidence = 'proven';
+    else changes.push({
+      kind: 'property-type-changed', severity: 'major', confidence: 'proven', symbolPath,
+      message: `Reading '${symbolPath}' as ${field.primitive} can now yield ${extra === 'array' ? 'an array' : 'a function'}`,
+    });
   }
 
   // Generic param changes
@@ -1819,12 +1627,14 @@ function classifySingleClassPropertyChange(
     optionalAware(newProp.type.text, bothOptional),
     containerRename ?? null,
     ctx,
+    'read',
   );
   const write = invariantTextCompare(
     optionalAware(oldProp.writeType?.text ?? oldProp.type.text, bothOptional),
     optionalAware(newProp.writeType?.text ?? newProp.type.text, bothOptional),
     containerRename ?? null,
     ctx,
+    oldProp.isReadonly ? undefined : 'write',
   );
   if (!read.equivalent || !write.equivalent) {
     const describe = (p: ApiClassProperty): string =>
@@ -1836,7 +1646,9 @@ function classifySingleClassPropertyChange(
       message: `Property '${oldProp.name}' type changed in class '${className}'`,
       oldValue: describe(oldProp),
       newValue: describe(newProp),
-      ...gradedConfidence(propTypeConfidence(read, write, true)),
+      ...gradedConfidence(!oldProp.writeType && !newProp.writeType &&
+        versionLiteralUpdate(oldProp.type.text, newProp.type.text)
+        ? 'heuristic' : propTypeConfidence(read, write, true)),
     });
   }
   // isStatic checks only fire in the 1:1 name-only shortcut path (classifyClassPropertyGroupChanges).
@@ -2111,41 +1923,6 @@ function classifyEnumChanges(name: string, oldEnum: ApiEnumSymbol, newEnum: ApiE
   return changes;
 }
 
-// A class member that one side no longer declares, but one of that side's bases
-// does. Hoisting a member onto a base leaves every consumer compiling, and the
-// interface path has resolved bases for exactly this since inherited members are
-// deliberately not flattened; the class path was reading the same refactor as a
-// removal on one side and an addition on the other.
-//
-// `jose` 6.2.10 is what this costs in practice: `SignJWT` moved to
-// `extends SignJWT_base` where the base's instance type is the `ProduceJWT`
-// interface it used to implement, and a patch release came back with 42 `proven`
-// breaks against a consumer that compiles fine on both sides. The mixin spelling
-// is not special — the checker resolves it to the interface name like any other
-// base, and a plain `extends Base` broke the same way.
-function movedOntoABase(
-  oldCls: ApiClassSymbol,
-  newCls: ApiClassSymbol,
-  memberName: string,
-  oldCount: number,
-  newCount: number,
-  bases: BaseLookups | undefined,
-): boolean {
-  if (newCount === 0) return memberDeclaredByBases(newCls.heritage, memberName, bases?.new);
-  if (oldCount === 0) return memberDeclaredByBases(oldCls.heritage, memberName, bases?.old);
-  return false;
-}
-
-// Whether either side names a base the snapshot does not hold. A subpath entry is
-// often one symbol wide — `jose`'s `./jwt/sign` exports `SignJWT` and nothing else,
-// while the base it extends lives in `./types` — so the members a base carries are
-// simply not visible from there. Reporting them as removed turns "we could not
-// look" into "it left", which is the one thing a `proven` grade must never do.
-// The finding still surfaces for review; only the claim that it is certain goes.
-function namesAnUnresolvedBase(cls: ApiClassSymbol, lookup: BaseLookup | undefined): boolean {
-  return (cls.heritage ?? []).some((h) => !lookup?.(heritageBaseName(h)));
-}
-
 // Removals only. An addition is not a claim about where something went.
 function demoteRemovals(changes: ApiChange[]): ApiChange[] {
   return changes.map((change) =>
@@ -2162,12 +1939,24 @@ function classifyClassChanges(
   bases?: BaseLookups,
 ): ApiChange[] {
   const changes: ApiChange[] = [];
+  if (oldCls.hasNonPublicMembers === false && newCls.hasNonPublicMembers === true) {
+    changes.push({
+      kind: 'class-became-nominal',
+      severity: 'major',
+      symbolPath: name,
+      message: `Class '${name}' gained a non-public instance member and can no longer be implemented structurally`,
+      // A base may already have made the class nominal.
+      confidence: oldCls.heritage?.length ? 'heuristic' : 'proven',
+    });
+  }
   // Container generic scope shared by constructor / methods / properties, and
   // the matching alpha-rename so a class-level rename (`class Bag<T>` vs
   // `class Bag<S>`) collapses to a no-op for every nested member that
   // references the parameter.
   const classTPs = { old: oldCls.typeParameters, new: newCls.typeParameters };
   const containerRename = buildTypeParamRenameMap(oldCls.typeParameters, newCls.typeParameters);
+  const heritageChange = classHeritageChange(name, oldCls, newCls, containerRename);
+  if (heritageChange) changes.push(heritageChange);
   const blindToABase =
     namesAnUnresolvedBase(oldCls, bases?.old) || namesAnUnresolvedBase(newCls, bases?.new);
   const graded = (produced: ApiChange[]) => (blindToABase ? demoteRemovals(produced) : produced);
@@ -2299,7 +2088,7 @@ function classifyClassChanges(
   }
 
   // Generic param changes
-  changes.push(...classifyTypeParamChanges(name, oldCls.typeParameters, newCls.typeParameters, 'type'));
+  changes.push(...classifyTypeParamChanges(name, oldCls.typeParameters, newCls.typeParameters, 'class'));
 
   return changes;
 }
@@ -2351,13 +2140,17 @@ function classifyTypeAliasChanges(name: string, oldTA: ApiTypeAliasSymbol, newTA
       renameTypeText(newTA.type.text, tpRename),
       { typeParameters: oldTA.typeParameters },
     );
+    const previous = oldTA.unionPrimitives;
+    const addedPrimitive = previous && newTA.unionPrimitives?.find(primitive => !previous.includes(primitive));
     const equivalent = relation !== null && relation.oldToNew && relation.newToOld;
-    if (!equivalent) {
+    if (!equivalent || addedPrimitive) {
       changes.push({
         kind: 'type-alias-changed',
         severity: 'major',
         symbolPath: name,
-        message: `Type alias '${name}' changed`,
+        message: addedPrimitive
+          ? `Type alias '${name}' now accepts ${addedPrimitive}`
+          : `Type alias '${name}' changed`,
         oldValue: oldTA.type.text,
         newValue: newTA.type.text,
         // A non-object alias text difference. An alias sits in an invariant
@@ -2365,7 +2158,7 @@ function classifyTypeAliasChanges(name: string, oldTA: ApiTypeAliasSymbol, newTA
         // a widening breaks whoever reads the alias back into the old type, a
         // narrowing breaks whoever writes it. Only an unresolved probe stays
         // review-only, since a bail proves nothing either way.
-        ...gradedConfidence(relation === null ? 'heuristic' : 'proven'),
+        ...gradedConfidence(relation === null && !addedPrimitive ? 'heuristic' : 'proven'),
       });
     }
   }
@@ -2376,6 +2169,23 @@ function classifyTypeAliasChanges(name: string, oldTA: ApiTypeAliasSymbol, newTA
 }
 
 function classifyVariableChanges(name: string, oldVar: ApiVariableSymbol, newVar: ApiVariableSymbol): ApiChange[] {
+  // A closed object can lose optional keys without losing structural
+  // assignability. Method calls also depend on the enclosing receiver.
+  const losses: string[] = [];
+  for (const read of oldVar.objectReads ?? []) {
+    if (read.state === 'optional' && newVar.objectKeys && !newVar.objectKeys.includes(read.key)) {
+      losses.push(`'${name}.${read.key}' is no longer readable`);
+    }
+    if (read.state === 'free' && newVar.objectReads?.some(next =>
+      next.key === read.key && next.state === 'incompatible')) {
+      losses.push(`'${name}.${read.key}' now rejects its receiver`);
+    }
+  }
+  if (losses.length) return [{
+    kind: 'variable-type-changed', severity: 'major', confidence: 'proven', symbolPath: name,
+    message: losses.join(', '),
+    oldValue: oldVar.type.text, newValue: newVar.type.text,
+  }];
   if (oldVar.type.text === newVar.type.text) {
     return [];
   }
@@ -2398,9 +2208,10 @@ function classifyVariableChanges(name: string, oldVar: ApiVariableSymbol, newVar
     message: `Variable '${name}' type changed`,
     oldValue: oldVar.type.text,
     newValue: newVar.type.text,
-    // Variable types are invariant: a one-directional or unresolved relation can
-    // still be safe in practice, so it is review-only; only a genuinely unrelated
-    // change is proven.
-    ...gradedConfidence(typeChangeConfidence(relation, 'invariant')),
+    // A new enum-like key breaks Record<keyof typeof value, ...> even
+    // when the new object remains assignable to the old one.
+    ...gradedConfidence(gainsConstantKey(oldVar.type.text, newVar.type.text)
+      ? 'proven' : versionLiteralUpdate(oldVar.type.text, newVar.type.text)
+        ? 'heuristic' : typeChangeConfidence(relation, 'invariant')),
   }];
 }

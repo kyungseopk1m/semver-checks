@@ -7,11 +7,21 @@ export interface ApiParameter {
   type: SerializedType;
   isOptional: boolean;
   isRest: boolean;
+  // Required positions in a rest tuple. Arrays and optional-only tuples accept zero.
+  restMinLength?: number;
+  stringOrBuffer?: true;
+  readonlyTuple?: boolean;
+  restNulls?: { null: boolean; undefined: boolean };
+  callbackReads?: Array<{ callback: string; position: number; field: string; values: string[] }>;
+  projection?: { optional: string[]; defined: string[] };
 }
 
 export interface ApiTypeParameter {
   name: string;
   constraint?: SerializedType;
+  primitiveConstraint?: true;
+  // Results for explicit type arguments, keyed by the argument list.
+  constraintChecks?: Record<string, boolean>;
   hasDefault: boolean;
   // Serialized text of the default type argument, when one is declared
   // (`<T = string>`). Changing or removing a default is breaking for consumers
@@ -20,8 +30,17 @@ export interface ApiTypeParameter {
 }
 
 export interface ApiFunctionSignature {
+  // Results for the entire overload set, stored on the leading signature.
+  callResults?: Record<string, string>;
   parameters: ApiParameter[];
   returnType: SerializedType;
+  // The checker otherwise erases narrowing to boolean or void.
+  predicate?: {
+    subject: number | 'this';
+    asserts: boolean;
+    target?: string;
+    union?: Array<{ text: string; independent: boolean }>;
+  };
   typeParameters: ApiTypeParameter[];
 }
 
@@ -57,6 +76,7 @@ export interface ApiIndexSignature {
 }
 
 export interface ApiInterfaceSymbol {
+  primitiveReads?: Array<{ name: string; primitive?: 'number' | 'string' | 'boolean'; extra?: 'array' | 'function' }>;
   kind: 'interface';
   name: string;
   properties: ApiInterfaceProperty[];
@@ -110,6 +130,8 @@ export interface ApiTypeAliasSymbol {
   // function type) and for snapshots produced before 0.7.0. When both the old and
   // new alias carry it, the classifier decomposes the alias into its members.
   objectMembers?: ApiObjectMembers;
+  // Primitive values accepted by a concrete union in its original project.
+  unionPrimitives?: string[];
   // True when nothing exported under this name is a value. Only the first
   // declaration of a merged name is read, so a `type Foo` written above a
   // `const Foo` extracts as a type alias while the value is still there; this is
@@ -138,6 +160,8 @@ export interface ApiClassSymbol {
   // consumers. Absent is "type-only, or not traced": any program holding an
   // `export type *`, and snapshots before 0.16.0.
   valueExport?: true;
+  // Explicitly type-only, distinct from an untraced value export.
+  typeOnly?: true;
   constructorSignatures: ApiFunctionSignature[];
   // Absent for snapshots produced before this field existed; the classifier
   // treats a missing value as 'public' (an implicit constructor, or one with
@@ -170,6 +194,12 @@ export interface ApiClassSymbol {
   // Optional for backward compatibility with snapshots produced before it existed;
   // absent is "unknown", not "no bases".
   heritage?: string[];
+  // Simple base identifier written without arguments, before the checker
+  // expands defaults. Used only when the opposite base could not resolve.
+  implicitBase?: string;
+  // Public instance names contributed by the resolved base, including indirect
+  // ancestors. Absent for unresolved bases and older snapshots.
+  inheritedMembers?: string[];
   // True when the class declares a private or protected instance member (`#x`
   // included). TypeScript compares such a class nominally: an object literal with
   // every public member still cannot be assigned where the class type is expected,
@@ -191,6 +221,8 @@ export interface ApiClassSymbol {
 }
 
 export interface ApiVariableSymbol {
+  objectKeys?: string[];
+  objectReads?: Array<{ key: string; state: 'free' | 'incompatible' | 'optional' }>;
   kind: 'variable';
   name: string;
   type: SerializedType;
@@ -218,6 +250,10 @@ export interface ApiSnapshot {
   // package.json "exports" convention (e.g. './utils'). A single-entry package
   // is represented as `{ '.': { ...symbols } }`.
   entrypoints: Record<string, Record<string, ApiSymbol>>;
+  reexports?: Record<string, {
+    origins: Record<string, string[]>;
+    missing: Array<{ pkg: string; names?: string[] }>;
+  }>;
 }
 
 // A symbol that carries no shape: an `any`-typed value or alias, or a namespace

@@ -1019,17 +1019,14 @@ describe('constructor visibility changes', () => {
     expect(report.recommended).toBe('major');
   });
 
-  // A generic base's constructor can't be read off its declaration node without
-  // instantiating it at the derived class's actual type argument (`Base<T>`'s
-  // node only ever says `x: T`, never `x: string` or `x: number`), so Derived
-  // is UNKNOWN here regardless of which type argument it supplies. Base's own
-  // constructor is unchanged (still `x: T` on both sides), so this is silent
-  // end to end. Confirmed with tsc below: `new Derived("s")` compiles against
-  // old, fails TS2345 against new — this is a real breaking change we choose
-  // not to report rather than risk a wrong one.
-  it('skips a generic base whose type argument changes (no changes; a real break goes unreported by design)', () => {
+  // The inherited constructor remains unknown, but the change to the type
+  // argument is visible on Derived itself and merits a review.
+  it('reports changed base type arguments without asserting a constructor break', () => {
     const report = compareFixture('class-constructor-generic-base-typearg-changed');
-    expect(report.changes).toHaveLength(0);
+    expect(report.changes).toMatchObject([{
+      kind: 'class-heritage-changed', symbolPath: 'Derived', confidence: 'heuristic',
+      oldValue: 'Base<string>', newValue: 'Base<number>',
+    }]);
   });
 
   // Companion case: the type ARGUMENT is unchanged (`Base<string>` both sides),
@@ -2405,6 +2402,31 @@ describe('graded confidence', () => {
     expect(report.recommended).toBe('patch');
   });
 
+  it('normalizes optional callables in both directions, including aliases', () => {
+    const { changes } = compareFixture('optional-callable-switch');
+    for (const path of ['Virtual.rects', 'Actions.run']) {
+      expect(changes.filter(c => c.symbolPath === path)).toEqual([]);
+    }
+  });
+
+  it('preserves optional callable argument and return breaks across a form switch', () => {
+    const { changes } = compareFixture('optional-callable-switch');
+    for (const symbolPath of ['Virtual.changed', 'Virtual.accepts']) {
+      expect(changes).toContainEqual(expect.objectContaining({
+        kind: 'property-type-changed', severity: 'major', confidence: 'proven', symbolPath,
+      }));
+    }
+  });
+
+  it('preserves required and readonly changes across an optional callable switch', () => {
+    const { changes } = compareFixture('optional-callable-switch');
+    expect(changes).toContainEqual(expect.objectContaining({
+      kind: 'interface-property-became-required', symbolPath: 'Virtual.required',
+    }));
+    expect(changes.filter(c => c.symbolPath === 'Virtual.frozen').map(c => c.kind))
+      .toEqual(['interface-property-became-readonly']);
+  });
+
   it('still reports a property <-> method switch MAJOR when the signatures are incompatible', () => {
     // The reconciliation must not become a blanket false negative: a param narrowed
     // across the form switch (`(id: string) => void` -> `(id: number): void`) is a
@@ -2489,6 +2511,152 @@ describe('TypeScript diagnostic reporting', () => {
       }
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('consumer compatibility regressions', () => {
+  const report = compareFixture('p1-compat');
+
+  it.each(['guard', 'assert', 'truthy', 'arrow', 'tuple', 'more', 'variadic', 'Structural'])(
+    'gates the breaking change to %s under --strict',
+    (symbolPath) => {
+      expect(report.changes).toContainEqual(expect.objectContaining({
+        symbolPath, severity: 'major', confidence: 'proven',
+      }));
+    },
+  );
+
+  it.each(['optional', 'flexible'])('keeps a zero-minimum rest parameter additive in %s', (name) => {
+    expect(report.changes.filter((c) => c.symbolPath === name)).toMatchObject([{ severity: 'minor' }]);
+  });
+
+  it('ignores parameter renames, private static fields and already nominal classes', () => {
+    expect(report.changes.filter((c) => ['renamed', 'Static', 'AlreadyPrivate'].includes(c.symbolPath))).toEqual([]);
+  });
+});
+
+describe('class heritage changes', () => {
+  const { report, oldSnap, newSnap } = compareExportsFixture('class-heritage-change');
+
+  it('keeps missing inherited-member metadata review-only in persisted snapshots', () => {
+    const legacy = structuredClone(oldSnap);
+    const cls = legacy.entrypoints['.'].CustomDate;
+    if (cls.kind !== 'class') throw new Error('Expected a class');
+    delete cls.inheritedMembers;
+    expect(diff(legacy, newSnap).changes).toContainEqual(expect.objectContaining({
+      symbolPath: 'CustomDate', kind: 'class-heritage-changed', confidence: 'heuristic',
+    }));
+    delete cls.heritage;
+    expect(diff(legacy, newSnap).changes.filter((c) => c.symbolPath === 'CustomDate')).toEqual([]);
+  });
+
+  it('keeps an inherited member that moved onto the derived class off the strict gate', () => {
+    expect(report.changes.filter((c) => c.symbolPath === 'Inlined')).toMatchObject([
+      { kind: 'class-heritage-changed', confidence: 'heuristic' },
+    ]);
+  });
+
+  it.each(['CustomDate', 'Swapped'])('proves inherited member loss on %s', (symbolPath) => {
+    expect(oldSnap.entrypoints['.'][symbolPath]).toMatchObject({
+      inheritedMembers: expect.arrayContaining(['getTime']),
+    });
+    expect(report.changes).toContainEqual(expect.objectContaining({
+      symbolPath, kind: 'class-heritage-changed', severity: 'major', confidence: 'proven',
+      message: expect.stringContaining('Missing inherited members: getDate'),
+    }));
+  });
+
+  it('sends a new base to review without claiming member loss', () => {
+    expect(report.changes).toContainEqual(expect.objectContaining({
+      symbolPath: 'Added', kind: 'class-heritage-changed', severity: 'major', confidence: 'heuristic',
+    }));
+  });
+
+  it('ignores unchanged inheritance and generic parameter renames', () => {
+    expect(report.changes.filter((c) => ['Stable', 'Unchanged'].includes(c.symbolPath))).toEqual([]);
+  });
+});
+
+describe('directional compatibility evidence', () => {
+  const report = () => compareFixture('precision');
+
+  it('proves a distinct guard extension and keeps false-branch and subject changes conservative', () => {
+    const { changes } = report();
+    const find = (name: string) => changes.find(c => c.symbolPath === name);
+    expect(find('guard')).toMatchObject({ severity: 'major', confidence: 'proven' });
+    expect(find('redundant')?.confidence).not.toBe('proven');
+    expect(find('narrow')).toMatchObject({ confidence: 'heuristic' });
+    expect(find('subject')).toMatchObject({ confidence: 'heuristic' });
+    expect(find('assertValue')).toMatchObject({ severity: 'minor' });
+  });
+
+  it('separates constraint inclusion from an explicit lost generic instantiation', () => {
+    const { changes } = report();
+    const find = (name: string) => changes.find(c => c.symbolPath === name);
+    expect(find('match')).toMatchObject({ severity: 'major', confidence: 'proven' });
+    expect(find('numeric')).toMatchObject({ confidence: 'proven', message: expect.stringContaining('<number, number>') });
+    expect(find('overloaded')?.confidence).not.toBe('proven');
+    expect(find('reverse')).toMatchObject({ confidence: 'heuristic' });
+    expect(find('tighten')).toMatchObject({ severity: 'major', confidence: 'proven' });
+    expect(find('relax')).toMatchObject({ severity: 'minor' });
+    expect(find('same')).toBeUndefined();
+  });
+
+  it('isolates top-level null from callback internals and checks writes only on mutable properties', () => {
+    const { changes } = report();
+    const find = (name: string) => changes.find(c => c.symbolPath === name);
+    for (const name of ['Options.callback', 'Options.writable', 'Hooks.callback']) {
+      expect(find(name), name).toMatchObject({ severity: 'major', confidence: 'proven' });
+    }
+    for (const name of ['Options.nested', 'Options.dynamic', 'Options.opaque', 'Options.readable']) {
+      expect(find(name), name).toMatchObject({ confidence: 'heuristic' });
+    }
+  });
+});
+
+describe('consumer reads and overload selection', () => {
+  const report = () => compareFixture('consumer-reads');
+
+  it('finds lost required fields in mapped options but skips reads that already included undefined', () => {
+    const { changes } = report();
+    expect(changes.find(c => c.symbolPath === 'read.input')).toMatchObject({
+      confidence: 'proven', message: expect.stringContaining("'path' became optional"),
+    });
+    expect(changes.some(c => c.symbolPath === 'omitted.input')).toBe(false);
+  });
+
+  it('checks rest element nullability and tuple mutation through aliases', () => {
+    const { changes } = report();
+    for (const path of ['render.children', 'collect.items']) {
+      expect(changes.find(c => c.symbolPath === path), path).toMatchObject({
+        kind: 'param-type-changed', confidence: 'proven', severity: 'major',
+      });
+    }
+    // The opposite direction still breaks direct callers through ordinary variance.
+    for (const path of ['safe.children', 'writable.items']) {
+      expect(changes.find(c => c.symbolPath === path)?.message).not.toContain('Reading parameter');
+    }
+  });
+
+  it('proves a changed overload result, including reorderings, and leaves equivalent insertions for review', () => {
+    const { changes } = report();
+    for (const name of ['Client', 'Reordered']) {
+      expect(changes.find(c => c.symbolPath === name), name).toMatchObject({
+        kind: 'interface-call-signature-changed', confidence: 'proven',
+        message: expect.stringContaining('from string to unknown'),
+      });
+    }
+    expect(changes.find(c => c.symbolPath === 'Same')).toMatchObject({ confidence: 'heuristic' });
+  });
+
+  it('keeps readonly version-only literal updates visible without relaxing other records', () => {
+    const { changes } = report();
+    for (const name of ['build', 'Info.build']) {
+      expect(changes.find(c => c.symbolPath === name), name).toMatchObject({ severity: 'major', confidence: 'heuristic' });
+    }
+    for (const name of ['tagged', 'incomplete', 'mutable']) {
+      expect(changes.find(c => c.symbolPath === name), name).toMatchObject({ severity: 'major', confidence: 'proven' });
     }
   });
 });

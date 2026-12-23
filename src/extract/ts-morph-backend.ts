@@ -1,8 +1,15 @@
+import { recordReexports } from './reexports.js';
+import { bridgeExports } from './export-bridges.js';
+import { probePropertyReads } from './property-reads.js';
+import { probeCalls } from './call-probes.js';
+import { finishCallbackReads, withParameterReads } from './parameter-reads.js';
+import { probeConstraints } from './constraint-probes.js';
 import { Project, Type, Node, SyntaxKind, DiagnosticCategory, ts } from 'ts-morph';
 import type { SourceFile, ModuleDeclaration, ClassDeclaration } from 'ts-morph';
 import path from 'path';
 import fs from 'fs';
-import { UNPRINTABLE_SUFFIX } from './unprintable.js';
+import { resolveEntries } from './entry-resolver.js';
+import { normalizeTypeText, serializeType, boundedTypeText, unprintableType } from './type-serializer.js';
 import type {
   ApiSnapshot,
   ApiSymbol,
@@ -41,13 +48,6 @@ import type {
 // and DO signal broken resolution, so they must keep reaching the warning.
 const DEPRECATED_OPTION_CODES = new Set([5101, 5107]);
 
-// Reused across the whole extraction: creating a printer per node is pure overhead.
-const TYPE_NODE_PRINTER = ts.createPrinter({ removeComments: true });
-
-function printTypeNode(node: Node): string {
-  return TYPE_NODE_PRINTER.printNode(ts.EmitHint.Unspecified, node.compilerNode, node.getSourceFile().compilerNode);
-}
-
 export function extractFromPath(projectPath: string, entry?: string | string[]): ApiSnapshot {
   const project = new Project({
     tsConfigFilePath: path.join(projectPath, 'tsconfig.json'),
@@ -83,7 +83,13 @@ export function extractFromPath(projectPath: string, entry?: string | string[]):
     entrypoints[subpath] = Object.keys(own).length > 0 ? own : collectAmbientModuleExports(project, file, projectPath);
   }
 
-  return { entrypoints };
+  finishCallbackReads(project);
+  probePropertyReads(project, entryFiles, { entrypoints });
+  probeConstraints(project, projectPath, entryFiles, { entrypoints });
+  probeCalls(project, projectPath, entryFiles, { entrypoints });
+  const snapshot: ApiSnapshot = { entrypoints };
+  for (const [key, file] of Object.entries(entryFiles)) recordReexports(snapshot, key, file);
+  return snapshot;
 }
 
 // The quoted name of an ambient `declare module 'x' { ... }`, or null for a
@@ -140,335 +146,6 @@ function collectAmbientModuleExports(
   return result;
 }
 
-const DTS_SUFFIXES = ['.d.ts', '.d.mts', '.d.cts'] as const;
-const isDtsPath = (p: string): boolean => DTS_SUFFIXES.some((s) => p.endsWith(s));
-
-// TypeScript's extension substitution: an `exports` target that names only its
-// runtime file still resolves to the declaration with the analogous extension.
-// Without it a subpath shipping no `types` condition reads as having no public
-// surface at all, which is how kysely's six subpaths and every one of ethers'
-// went unanalyzed.
-const JS_TO_DTS: ReadonlyArray<readonly [string, string]> = [
-  ['.mjs', '.d.mts'],
-  ['.cjs', '.d.cts'],
-  ['.js', '.d.ts'],
-];
-function dtsForJs(p: string): string | null {
-  for (const [js, dts] of JS_TO_DTS) if (p.endsWith(js)) return `${p.slice(0, -js.length)}${dts}`;
-  return null;
-}
-
-// A `types@{selector}` condition matches only when the TypeScript doing the
-// analysis satisfies the selector, the same rule `typesVersions` uses. Taking it
-// unconditionally is how kysely's `types@<5.4` won: it points at a three-symbol
-// stub that exists to tell old compilers to upgrade, and it never changes between
-// releases, so every kysely release compared as having no API at all.
-//
-// The selector grammar is the compiler's, so the compiler answers. A comparator
-// written here reads `^6.0`, `~6.0` and `*` as non-matching and a two-clause
-// `>=3.1 <4.0` as matching, all four wrong, and the first three turn a package
-// that resolves today into a hard error.
-//
-// ts-morph re-exports the compiler namespace but not this helper's type, so the
-// shape is named here. If a future bundled compiler stops exposing it, every
-// versioned condition is skipped: that surfaces as a loud "could not find an entry
-// file" rather than as a confidently wrong declaration file.
-const versionedTypesKeys = ts as unknown as {
-  isApplicableVersionedTypesKey?: (conditions: readonly string[], key: string) => boolean;
-};
-
-function typesConditionApplies(key: string): boolean {
-  return versionedTypesKeys.isApplicableVersionedTypesKey?.(['types'], key) ?? false;
-}
-
-// Map a declared types path back to its working-tree source: dist→src and
-// .d.ts/.d.mts/.d.cts → .ts/.mts/.cts. Published tarballs ship only declarations,
-// so the raw path is also tried separately (see resolveRawDecl).
-function declToSrc(typesPath: string): string {
-  return typesPath
-    .replace('/dist/mjs/', '/src/')
-    .replace(/\.d\.ts$/, '.ts')
-    .replace(/\.d\.mts$/, '.mts')
-    .replace(/\.d\.cts$/, '.cts');
-}
-
-// First candidate that resolves to a working-tree source file (dist mapped to src).
-// Preferred over the declared .d.ts so a stale/unbuilt dist never masks source
-// changes (see the resolveEntries fallback ordering).
-function resolveMappedSource(
-  project: Project,
-  projectPath: string,
-  candidates: string[],
-): SourceFile | undefined {
-  for (const tp of candidates) {
-    const f = project.getSourceFile(path.join(projectPath, declToSrc(tp)));
-    if (f) return f;
-  }
-  return undefined;
-}
-
-// First candidate that resolves to its declared file as-is (the published tarball
-// case: .d.ts/.d.mts/.d.cts shipped without source).
-function resolveRawDecl(
-  project: Project,
-  projectPath: string,
-  candidates: string[],
-): SourceFile | undefined {
-  for (const tp of candidates) {
-    const f = project.getSourceFile(path.join(projectPath, tp));
-    if (f) return f;
-  }
-  return undefined;
-}
-
-// All candidate declaration paths from a package.json "exports" subpath value, in
-// preference order. A value is a bare string or a nested conditions object; types
-// can live under a `types` key or any condition (`require`/`import`/`node`/
-// `browser`/`module`/`default`), arbitrarily nested. `.d.ts` candidates are
-// ordered before `.d.mts`/`.d.cts` because the default tsconfig include always
-// loads `.d.ts`, whereas mts/cts loading depends on the include globs.
-// `allowSubstitution` is off for a working tree. Substitution exists to read a
-// published tarball, and letting it win there would hand back a stale `dist/`
-// declaration instead of the source the root fallback deliberately prefers.
-function typesCandidatesFromExportsValue(
-  value: unknown,
-  allowSubstitution: boolean,
-): { declared: string[]; substituted: string[] } {
-  // `import` before `require` preserves v0.6.0's watched-surface preference (it
-  // read `import.types` first): when a package ships separate ESM and CJS
-  // declaration files of the *same* extension, the ESM surface stays the one
-  // analyzed rather than silently flipping to CJS.
-  const PRIORITY_CONDS = ['import', 'require', 'node', 'node-addons', 'browser', 'module', 'default'];
-  const out: string[] = [];
-  const leading: string[] = [];
-  // Substituted candidates stay in their own list so they can rank below every
-  // declared types path all the way through resolution. Merging them would flip a
-  // root that declares a `.d.cts` onto a `.d.ts` substituted from its `import`
-  // target, since the declaration-first sort runs across whatever list it is given.
-  const substituted: string[] = [];
-  const visit = (v: unknown): void => {
-    if (typeof v === 'string') {
-      if (isDtsPath(v)) out.push(v);
-      else if (allowSubstitution) {
-        const d = dtsForJs(v);
-        if (d) substituted.push(d);
-      }
-      return;
-    }
-    // An `exports` value can be a fallback array (e.g. `[{ types, default }, "./x.js"]`).
-    // Walk each alternative; the .d.ts-first ordering below picks the best candidate.
-    if (Array.isArray(v)) {
-      for (const item of v) visit(item);
-      return;
-    }
-    if (v && typeof v === 'object') {
-      const obj = v as Record<string, unknown>;
-      // `types` and every satisfied `types@{selector}` compete in written order,
-      // because that is how the compiler picks: the first matching condition wins.
-      // jotai 3 lists `types@>=5.5` before a `types` that points at an empty
-      // "upgrade TypeScript" stub, and taking `types` first read the stub.
-      let plainTypesAhead = 'types' in obj;
-      for (const [k, cv] of Object.entries(obj)) {
-        if (k === 'types') {
-          plainTypesAhead = false;
-          if (typeof cv === 'string' && isDtsPath(cv)) out.push(cv);
-        } else if (k.startsWith('types@') && typesConditionApplies(k)) {
-          // Written before a plain `types` with nothing collected ahead of it,
-          // this is the condition the compiler takes and the plain one is its
-          // fallback. Hold it out of the `.d.ts`-first sort below, which would
-          // otherwise rank a stub `types: x.d.ts` above `types@>=5.5: y.d.mts`.
-          const leads = plainTypesAhead && out.length === 0;
-          visit(cv);
-          if (leads) leading.push(...out.splice(0));
-        }
-      }
-      for (const cond of PRIORITY_CONDS) if (obj[cond] !== undefined) visit(obj[cond]);
-      for (const [k, cv] of Object.entries(obj)) {
-        if (k === 'types' || k.startsWith('types@') || PRIORITY_CONDS.includes(k)) continue;
-        visit(cv);
-      }
-    }
-  };
-  visit(value);
-  const seen = new Set<string>();
-  const deduped = (paths: string[]): string[] => paths.filter((p) => (seen.has(p) ? false : (seen.add(p), true)));
-  const dedupedDtsFirst = (paths: string[]): string[] =>
-    deduped([...paths.filter((p) => p.endsWith('.d.ts')), ...paths.filter((p) => !p.endsWith('.d.ts'))]);
-  return { declared: [...deduped(leading), ...dedupedDtsFirst(out)], substituted: dedupedDtsFirst(substituted) };
-}
-
-// Resolve one or more entry source files keyed by export subpath ('.' for root).
-// Honors an explicit `entry` (single file or list), then a package.json "exports"
-// map (multiple subpaths), then falls back to conventional single-entry layouts.
-function resolveEntries(
-  project: Project,
-  projectPath: string,
-  entry?: string | string[],
-): Record<string, SourceFile> {
-  // Explicit entry/entries take precedence. A single string maps to the root '.';
-  // a list is keyed by each relative file path so distinct entries stay separate.
-  if (entry !== undefined) {
-    const entries = Array.isArray(entry) ? entry : [entry];
-    const result: Record<string, SourceFile> = {};
-    for (const e of entries) {
-      const file = project.getSourceFile(path.join(projectPath, e));
-      if (!file) throw new Error(`Entry file not found: ${e}`);
-      result[entries.length === 1 ? '.' : e] = file;
-    }
-    return result;
-  }
-
-  // Auto-detect from package.json
-  let rootCandidates: string[] = [];
-  // A working tree is analyzed from its source, so extension substitution is only
-  // offered to a published tarball. Same test the root fallback below uses, so the
-  // two cannot disagree about which kind of tree this is.
-  const hasWorkingTreeSource = Boolean(
-    project.getSourceFile(path.join(projectPath, 'src', 'index.ts')) ??
-      project.getSourceFile(path.join(projectPath, 'index.ts')),
-  );
-  // True when `exports` is a subpath map that deliberately omits a `.` root entry.
-  // Such a package has no public root surface, so the conventional-root fallback
-  // below must NOT fabricate one from a stray root index.d.ts.
-  let exportsSubpathsWithoutRoot = false;
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf-8'));
-    const exportsField = pkg.exports;
-
-    // Multi-entry "exports" map: walk every subpath ('.', './utils', ...) and
-    // resolve each to its declared types source. Subpaths without a resolvable
-    // declaration entry are skipped (e.g. `default`-only without `types`). A
-    // verbose warning helps surface partial-coverage exports maps that would
-    // otherwise cause spurious `entrypoint-added` reports the next time a `types`
-    // field is added to that subpath.
-    if (exportsField && typeof exportsField === 'object' && !Array.isArray(exportsField)) {
-      const result: Record<string, SourceFile> = {};
-      const skipped: string[] = [];
-      for (const [subpath, value] of Object.entries(exportsField)) {
-        if (!subpath.startsWith('.')) continue;
-        const { declared, substituted } = typesCandidatesFromExportsValue(value, !hasWorkingTreeSource);
-        if (declared.length === 0 && substituted.length === 0) {
-          skipped.push(subpath);
-          continue;
-        }
-        // Declared paths are exhausted before a substituted one is considered, so a
-        // subpath that says where its types are is resolved exactly as it was.
-        const file =
-          resolveMappedSource(project, projectPath, declared) ??
-          resolveRawDecl(project, projectPath, declared) ??
-          resolveMappedSource(project, projectPath, substituted) ??
-          resolveRawDecl(project, projectPath, substituted);
-        if (file) result[subpath] = file;
-        else skipped.push(subpath);
-      }
-      if (Object.keys(result).length > 0) {
-        if (skipped.length > 0 && process.env['SEMVER_CHECKS_VERBOSE']) {
-          process.stderr.write(
-            `[semver-checks] exports map subpaths skipped (no resolvable types entry): ${skipped.join(', ')}\n`,
-          );
-        }
-        return result;
-      }
-    }
-
-    // Single root entry. Gather every candidate declaration path — from the '.'
-    // exports conditions (any nesting), then the top-level `types`/`typings`
-    // fields — and try them all. Crucially the top-level fields are appended as
-    // fallbacks rather than short-circuited: a package whose `.` export points its
-    // `import.types` at a `.d.mts` still resolves via its `.d.ts` `types` field.
-    //
-    // The root export value is `exports['.']` for a subpath map, but a bare string
-    // (`"exports": "./index.js"`) or a flat conditions object
-    // (`"exports": { "types": "./index.d.ts", "default": "./index.js" }`) IS itself
-    // the '.' value — the common modern-ESM shape (p-limit, execa, ...). Reading
-    // only `exports['.']` there is `undefined`, so the `types` condition sitting in
-    // that object was never looked at.
-    const hasSubpathKeys =
-      exportsField !== null && typeof exportsField === 'object' && !Array.isArray(exportsField) &&
-      Object.keys(exportsField).some((k) => k.startsWith('.'));
-    exportsSubpathsWithoutRoot =
-      hasSubpathKeys && !Object.prototype.hasOwnProperty.call(exportsField, '.');
-    const main = hasSubpathKeys ? (exportsField as Record<string, unknown>)['.'] : exportsField;
-    const rootExports =
-      main !== undefined
-        ? typesCandidatesFromExportsValue(main, !hasWorkingTreeSource)
-        : { declared: [], substituted: [] };
-    const gathered = [
-      ...rootExports.declared,
-      ...(typeof pkg.types === 'string' && isDtsPath(pkg.types) ? [pkg.types] : []),
-      ...(typeof pkg.typings === 'string' && isDtsPath(pkg.typings) ? [pkg.typings] : []),
-    ].filter((p, i, a) => a.indexOf(p) === i);
-    // Prefer `.d.ts` over `.d.mts`/`.d.cts` across the whole candidate set: a
-    // package that ships both should be analysed from one consistent declaration
-    // file, and `.d.ts` is the one the default tsconfig include always loads.
-    // The sort runs inside each list rather than across both, so a substituted
-    // `.d.ts` never overtakes a declared `.d.mts` or `.d.cts`.
-    const dtsFirst = (paths: string[]): string[] => [
-      ...paths.filter((p) => p.endsWith('.d.ts')),
-      ...paths.filter((p) => !p.endsWith('.d.ts')),
-    ];
-    rootCandidates = [...dtsFirst(gathered), ...dtsFirst(rootExports.substituted)];
-
-    // Source layout (working tree): map the declared path back to its source.
-    const fromSource = resolveMappedSource(project, projectPath, rootCandidates);
-    if (fromSource) return { '.': fromSource };
-  } catch {}
-
-  // Fallback to real source before the declared .d.ts: a working tree with a
-  // stale or unbuilt dist/ would otherwise be analyzed from its outdated
-  // declarations, silently masking source-only API changes. Skipped when `exports`
-  // is a subpath map without a `.` root — that package has no public root entry, so
-  // an internal `src/index.ts` must not be fabricated into one (it would invent a
-  // non-exported surface, and across versions a spurious entrypoint-added/removed).
-  const fallback = exportsSubpathsWithoutRoot
-    ? undefined
-    : project.getSourceFile(path.join(projectPath, 'src', 'index.ts')) ??
-      project.getSourceFile(path.join(projectPath, 'index.ts'));
-  if (fallback) return { '.': fallback };
-
-  // Last resort: the declared types entry itself. Published npm tarballs ship
-  // their declarations but no .ts source, so this is their entry point.
-  const fromDecl = resolveRawDecl(project, projectPath, rootCandidates);
-  if (fromDecl) return { '.': fromDecl };
-
-  // Conventional root declaration. Packages with no `exports`/`types` fields (older
-  // single-file libs like chalk 4.x's `{ "main": "source" }`, or a bare-string
-  // `"exports": "./index.js"`) still ship an `index.d.ts` at the root. The
-  // synthesized tsconfig already loaded it, so a direct lookup resolves it.
-  // Skipped when `exports` is a subpath map without a `.` root: that package has no
-  // public root entry, so a root index.d.ts is an internal file, not the surface.
-  const fromConventionalDecl = exportsSubpathsWithoutRoot
-    ? undefined
-    : project.getSourceFile(path.join(projectPath, 'index.d.ts')) ??
-      project.getSourceFile(path.join(projectPath, 'index.d.mts')) ??
-      project.getSourceFile(path.join(projectPath, 'index.d.cts'));
-  if (fromConventionalDecl) return { '.': fromConventionalDecl };
-
-  // Subpath-only `exports` deliberately skipped the root source/declaration
-  // fallbacks above, so listing them as "looked for" would misreport what happened.
-  // Explain the actual cause (no `.` root) and the two real ways forward instead.
-  if (exportsSubpathsWithoutRoot) {
-    throw new Error(
-      `Could not find an entry file under ${projectPath}.\n` +
-        `  package.json "exports" maps subpaths but declares no "." root, so there is no public root entry to analyze.\n` +
-        `  Point --entry at the intended source (e.g. --entry src/index.ts), or check that the subpath build output exists.`,
-    );
-  }
-
-  const looked = [
-    'package.json "exports"/"types"',
-    'src/index.ts',
-    'index.ts',
-    'index.d.ts',
-    ...(rootCandidates.length ? [`declared types (${rootCandidates.join(', ')})`] : []),
-  ];
-  throw new Error(
-    `Could not find an entry file under ${projectPath}.\n` +
-      `  Looked for: ${looked.join(', ')}.\n` +
-      `  Pass one explicitly, e.g. --entry src/index.ts`,
-  );
-}
-
 // Collect exported declarations from a source file OR a namespace/module body.
 // Both expose getExportedDeclarations(), so namespace bodies are handled by the
 // same logic recursively (see the namespace-side branch below).
@@ -483,7 +160,8 @@ function collectContainerExports(
 ): Record<string, ApiSymbol> {
   const result: Record<string, ApiSymbol> = {};
 
-  const exportedDeclarations = container.getExportedDeclarations();
+  const exportedDeclarations = new Map<string, Node[]>(container.getExportedDeclarations());
+  if (Node.isSourceFile(container)) bridgeExports(container, exportedDeclarations);
 
   for (const [name, declarations] of exportedDeclarations) {
     if (declarations.length === 0) continue;
@@ -538,11 +216,11 @@ function collectContainerExports(
       extracted.typeOnly = true;
     }
 
-    if (
-      (extracted?.kind === 'class' || extracted?.kind === 'function' || extracted?.kind === 'variable' || extracted?.kind === 'enum') &&
-      exportedAsValue(container, name)
-    ) {
-      extracted.valueExport = true;
+    if (extracted?.kind === 'class' || extracted?.kind === 'function' ||
+        extracted?.kind === 'variable' || extracted?.kind === 'enum') {
+      const value = exportedAsValue(container, name);
+      if (value) extracted.valueExport = true;
+      else if (value === false && extracted.kind === 'class') extracted.typeOnly = true;
     }
 
     // Namespace side: recurse into each namespace body.
@@ -577,24 +255,22 @@ function collectContainerExports(
 // container's own export table does not hold came in through `export *`, so the
 // walk continues in the modules it re-exports. `export type *` leaves no link to
 // see, so a program holding one is not traced at all.
-function exportedAsValue(container: SourceFile | ModuleDeclaration, name: string, depth = 0): boolean {
-  if (depth > 16 || hasTypeOnlyStarExport(container.getProject())) return false;
+function exportedAsValue(container: SourceFile | ModuleDeclaration, name: string, depth = 0): boolean | undefined {
+  if (depth > 16 || hasTypeOnlyStarExport(container.getProject())) return undefined;
   let symbol = container.getSymbol()?.getExport(name);
   if (!symbol && Node.isSourceFile(container)) {
-    return container
-      .getExportDeclarations()
-      .filter((d) => !d.hasNamedExports() && !d.getNamespaceExport())
-      .some((d) => {
-        const target = d.getModuleSpecifierSourceFile();
-        return target !== undefined && exportedAsValue(target, name, depth + 1);
-      });
+    const reachable = container.getExportDeclarations()
+      .filter(d => !d.hasNamedExports() && !d.getNamespaceExport())
+      .map(d => d.getModuleSpecifierSourceFile())
+      .filter((target): target is SourceFile => !!target);
+    return reachable.some(target => exportedAsValue(target, name, depth + 1)) || undefined;
   }
   for (let hops = 0; symbol && hops < 64; hops++) {
-    if (symbol.getDeclarations().some((d) => ts.isTypeOnlyImportOrExportDeclaration(d.compilerNode))) return false;
+    if (symbol.getDeclarations().some(d => ts.isTypeOnlyImportOrExportDeclaration(d.compilerNode))) return false;
     if (!symbol.isAlias()) return true;
     symbol = symbol.getImmediatelyAliasedSymbol();
   }
-  return false;
+  return undefined;
 }
 
 const typeOnlyStarExports = new WeakMap<Project, boolean>();
@@ -642,334 +318,15 @@ function convertDeclaration(name: string, node: Node): ApiSymbol | null {
   return null;
 }
 
-// Strip import("..."). prefixes emitted by ts-morph when a type originates from
-// another file. Two snapshots extracted from different directories produce
-// different absolute paths inside import("..."), causing false positive diffs.
-function normalizeTypeText(text: string): string {
-  return canonicalizeTypeText(
-    text
-      .replace(/import\("[^"]*"\)\./g, '')
-      .replace(/\s+/g, ' ')
-      .trim(),
-  );
-}
-
-function canonicalizeTypeText(text: string): string {
-  const trimmed = stripOuterParens(text);
-
-  const unionParts = splitTopLevel(trimmed, '|');
-  if (unionParts.length > 1 && canNormalizeBinaryParts(unionParts)) {
-    return unionParts.map(canonicalizeBinaryMember).sort().join(' | ');
-  }
-
-  const intersectionParts = splitTopLevel(trimmed, '&');
-  if (intersectionParts.length > 1 && canNormalizeBinaryParts(intersectionParts)) {
-    return intersectionParts.map(canonicalizeBinaryMember).sort().join(' & ');
-  }
-
-  return trimmed;
-}
-
-// Canonicalize one member of a union/intersection. A function or constructor type
-// member MUST keep its parentheses: `=>` binds looser than `|`/`&` on its right, so
-// an unparenthesized `((a) => X) & ((b) => Y)` would re-serialize to
-// `(a) => X & (b) => Y`, which re-parses as `(a) => (X & (b) => Y)` — a single
-// function returning an intersection, a different type. `stripOuterParens` (inside
-// the recursive call) drops those parens, so re-add them for arrow-typed members.
-function canonicalizeBinaryMember(part: string): string {
-  const canonical = canonicalizeTypeText(part);
-  return hasTopLevelArrow(canonical) ? `(${canonical})` : canonical;
-}
-
-// True when `text` has a `=>` at bracket depth 0 — i.e. it is itself a function or
-// constructor type, not one that merely contains an arrow nested inside `{}`/`<>`/`()`.
-function hasTopLevelArrow(text: string): boolean {
-  let depthParen = 0;
-  let depthBrace = 0;
-  let depthBracket = 0;
-  let depthAngle = 0;
-  let inString: '"' | '\'' | '`' | null = null;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const prev = i > 0 ? text[i - 1] : '';
-    if (inString) {
-      if (ch === inString && prev !== '\\') inString = null;
-      continue;
-    }
-    if (ch === '"' || ch === '\'' || ch === '`') {
-      inString = ch;
-      continue;
-    }
-    // The `>` of an arrow follows `=` and closes no `<`, so check it before
-    // treating `>` as a generic close.
-    if (ch === '>' && prev === '=') {
-      if (depthParen === 0 && depthBrace === 0 && depthBracket === 0 && depthAngle === 0) return true;
-      continue;
-    }
-    if (ch === '(') depthParen++;
-    else if (ch === ')') depthParen--;
-    else if (ch === '{') depthBrace++;
-    else if (ch === '}') depthBrace--;
-    else if (ch === '[') depthBracket++;
-    else if (ch === ']') depthBracket--;
-    else if (ch === '<') depthAngle++;
-    else if (ch === '>') depthAngle = Math.max(0, depthAngle - 1);
-  }
-  return false;
-}
-
-function canNormalizeBinaryParts(parts: string[]): boolean {
-  return parts.every((part) => isAtomicTypePart(stripOuterParens(part)));
-}
-
-function isAtomicTypePart(text: string): boolean {
-  return splitTopLevel(text, '|').length === 1 && splitTopLevel(text, '&').length === 1;
-}
-
-function stripOuterParens(text: string): string {
-  let current = text.trim();
-
-  while (current.startsWith('(') && current.endsWith(')') && hasWrappingParens(current)) {
-    current = current.slice(1, -1).trim();
-  }
-
-  return current;
-}
-
-function hasWrappingParens(text: string): boolean {
-  let depth = 0;
-  let inString: '"' | '\'' | '`' | null = null;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const prev = i > 0 ? text[i - 1] : '';
-
-    if (inString) {
-      if (ch === inString && prev !== '\\') inString = null;
-      continue;
-    }
-
-    if (ch === '"' || ch === '\'' || ch === '`') {
-      inString = ch;
-      continue;
-    }
-
-    if (ch === '(') depth++;
-    if (ch === ')') depth--;
-    if (depth === 0 && i < text.length - 1) return false;
-  }
-
-  return depth === 0;
-}
-
-function splitTopLevel(text: string, delimiter: '|' | '&'): string[] {
-  const parts: string[] = [];
-  let depthParen = 0;
-  let depthBrace = 0;
-  let depthBracket = 0;
-  let depthAngle = 0;
-  let inString: '"' | '\'' | '`' | null = null;
-  let current = '';
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const prev = i > 0 ? text[i - 1] : '';
-
-    if (inString) {
-      current += ch;
-      if (ch === inString && prev !== '\\') {
-        inString = null;
-      }
-      continue;
-    }
-
-    if (ch === '"' || ch === '\'' || ch === '`') {
-      inString = ch;
-      current += ch;
-      continue;
-    }
-
-    if (ch === '(') depthParen++;
-    else if (ch === ')') depthParen--;
-    else if (ch === '{') depthBrace++;
-    else if (ch === '}') depthBrace--;
-    else if (ch === '[') depthBracket++;
-    else if (ch === ']') depthBracket--;
-    else if (ch === '<') depthAngle++;
-    else if (ch === '>') depthAngle = Math.max(0, depthAngle - 1);
-
-    if (
-      ch === delimiter &&
-      depthParen === 0 &&
-      depthBrace === 0 &&
-      depthBracket === 0 &&
-      depthAngle === 0
-    ) {
-      parts.push(current.trim());
-      current = '';
-      continue;
-    }
-
-    current += ch;
-  }
-
-  if (current.length > 0) {
-    parts.push(current.trim());
-  }
-
-  return parts;
-}
-
-// EDGE-4: Pass contextNode to getText() so types are resolved relative to the
-// declaration's file, not an absolute tmp path. This prevents false positives
-// when comparing git-ref snapshots (in /tmp) vs local paths.
-//
-// Unresolved symbols (a missing import, an undeclared name) make TypeScript
-// collapse the type to the intrinsic `error` type, which `getText()` renders as
-// `any`. Two structurally different unresolved types (`M | string` vs
-// `M | number`) would then both serialize to a text containing `any` and
-// compare as a no-op, silently hiding a breaking change. This happens both at
-// the top level (`intrinsicName === 'error'`) and *nested* inside a wrapper
-// (`Array<M | string>`, `{ a: M | string }`, `<T extends M | string>`) where the
-// outer type is a normal array/object/function but the collapsed `any` still
-// leaks into the text. In either case we fall back to the *source* annotation
-// text so the two stay distinguishable (conservative: a real change surfaces as
-// major; an identical unresolved type stays a no-op). A genuine `any` is present
-// in the source too, so explicit-`any` types are untouched. Inferred positions
-// have no annotation node, so an unresolved inferred type still degrades to
-// `any` — a separate, narrower gap tracked for a follow-up.
-// In-memory project for cheap structural probes of a serialized type text.
-let probeProject: Project | undefined;
-function getProbeProject(): Project {
-  if (!probeProject) {
-    probeProject = new Project({
-      useInMemoryFileSystem: true,
-      compilerOptions: { noEmit: true, skipLibCheck: true },
-    });
-  }
-  return probeProject;
-}
-
-// Counts `any` *type* keyword nodes in a serialized type text. Parsing (rather
-// than a text scan) is required so that an object-type property *named* `any`
-// (`{ any: M | string }`) is not counted — only an `AnyKeyword` type node is.
-// `serializeType` compares the count in the computed text against the source:
-// an unresolved symbol only ever *adds* `any` (it collapses `M | string` to
-// `any` but leaves genuine `any`s in place), so a higher count in the computed
-// text signals a collapse. A plain boolean "mentions any" check is not enough —
-// it is suppressed when the source already has an unrelated genuine `any` field
-// (`{ ok: any; x: M | string }`), letting the collapsed field slip through.
-function countAnyKeywords(text: string): number {
-  const sourceFile = getProbeProject().createSourceFile('__sc_any_probe__.ts', `type __sc_a = (${text});`, {
-    overwrite: true,
-  });
-  try {
-    return sourceFile.getDescendantsOfKind(SyntaxKind.AnyKeyword).length;
-  } finally {
-    getProbeProject().removeSourceFile(sourceFile);
-  }
-}
-
-// How many node-factory calls one type print may make. getText() can exhaust the
-// heap in a single call, and no length check inside the checker stops it: the
-// checker caches each printed subtree on the enclosing declaration and deep-copies
-// it on every reuse before any length check runs, so a type that refers to itself
-// twice per level (pino 10.4's ParseLogFnArgs, type-fest's ConditionalPickDeep) is
-// copied out exponentially. Every node the printer builds or copies goes through
-// `ts.factory`, so counting those calls bounds the work and the memory alike.
-// Measured on one release of each of the 24 gate-corpus packages plus type-fest
-// 5.9/5.10: the largest print that came out whole took 3,083 calls (valibot), and
-// the smallest print that went past the checker's own NoTruncation ceiling (1e6
-// characters, past which elided parts come out as `any`) took 471,145. The budget
-// sits between the two, far enough above the first that ordinary types print
-// exactly as before, and low enough that type-fest stops paying for 1.5 MB prints
-// it could never compare.
-const PRINT_NODE_BUDGET = 200_000;
-
-class PrintBudgetExceeded extends Error {}
-
-// Calls left for the print in progress; null when no print is being counted.
-let printBudget: number | null = null;
-
-// The checker reads `factory.createX` off the same shared object at every call,
-// so wrapping its methods once is enough to see every node the printer makes.
-// Outside a counted print the wrapper only adds a null check. The JSDoc node
-// creators are lazy getters, which the printer never reaches for, so only plain
-// methods are wrapped.
-for (const [name, desc] of Object.entries(Object.getOwnPropertyDescriptors(ts.factory))) {
-  const fn = desc.value;
-  if (typeof fn !== 'function' || !desc.writable) continue;
-  (ts.factory as unknown as Record<string, unknown>)[name] = function (this: unknown, ...args: unknown[]) {
-    if (printBudget !== null && --printBudget < 0) throw new PrintBudgetExceeded();
-    return (fn as (...a: unknown[]) => unknown).apply(this, args);
-  };
-}
-
-// getText(), or null when the print ran past the budget and was abandoned.
-function boundedTypeText(type: Type, contextNode?: Node): string | null {
-  printBudget = PRINT_NODE_BUDGET;
-  try {
-    return type.getText(contextNode);
-  } catch (err) {
-    if (err instanceof PrintBudgetExceeded) return null;
-    throw err;
-  } finally {
-    printBudget = null;
-  }
-}
-
-const UNPRINTABLE = UNPRINTABLE_SUFFIX.slice(' & '.length);
-
-// What a type that tripped the budget is recorded as. The `any` makes the variance
-// probe decline to answer, so a changed text surfaces as review-only, never as a
-// proven break.
-//
-// With an annotation the text is deterministic: the annotation, then the marker.
-// Equal annotations compare equal, as they did before the budget existed (the
-// tool's model is that a name spelled the same on both sides is the same type),
-// and differing ones stay review. The annotation leads so a reader sees what was
-// skipped.
-//
-// Heritage clauses get the same text. The classifier strips the marker before
-// reading a base name, and never grades a heritage change proven when either
-// side carries it (`UNPRINTABLE_SUFFIX` in unprintable.ts holds the text).
-//
-// With no annotation there is nothing to compare at all, so the marker carries a
-// random nonce: the two sides can never be equal, and the symbol is always
-// reported as not compared. A per-process counter would make `snapshot` output
-// repeatable, but sides extracted in separate processes would number their
-// markers alike and compare equal. Only such a type loses reproducibility.
-function unprintableType(annotationNode?: Node): SerializedType {
-  if (!annotationNode) {
-    const nonce = Math.random().toString(36).slice(2, 10);
-    return { text: UNPRINTABLE.replace(' */', ` (${nonce}) */`) };
-  }
-  return { text: `${normalizeTypeText(printTypeNode(annotationNode))}${UNPRINTABLE_SUFFIX}` };
-}
-
-function serializeType(type: Type, contextNode: Node, annotationNode?: Node): SerializedType {
-  const printed = boundedTypeText(type, contextNode);
-  // Not handed to the annotation check below, which would return the bare
-  // annotation: a differing annotation must stay review-only (see unprintableType).
-  if (printed === null) return unprintableType(annotationNode);
-  const computed = normalizeTypeText(printed);
-  if (annotationNode) {
-    const intrinsic = (type.compilerType as { intrinsicName?: string }).intrinsicName;
-    // Print the annotation rather than slicing its source. This is the one place a
-    // snapshot can end up holding text the checker did not produce, and slicing put
-    // author formatting into it: `M<string,number>` and `M< string, number >` are the
-    // same unresolvable type but differ as characters, and `normalizeTypeText` only
-    // collapses runs of whitespace, so the space after a comma survives and reads as
-    // a changed type. `normalizeTypeText` still runs, for the `import("...")` strip.
-    const source = normalizeTypeText(printTypeNode(annotationNode));
-    // `error` intrinsic catches the top-level case; a higher `any` count in the
-    // computed text catches a collapsed `any` that leaked in from a nested
-    // unresolved symbol, even when the source already has a genuine `any` field.
-    if (intrinsic === 'error' || countAnyKeywords(computed) > countAnyKeywords(source)) {
-      return { text: source };
-    }
-  }
-  return { text: computed };
+// Literal inference depends on the resolved bound, including aliases,
+// template literals and keyof expressions that look opaque in source.
+function primitiveConstraint(type?: Type): Partial<ApiTypeParameter> {
+  const t = type?.compilerType;
+  const flags = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike |
+    ts.TypeFlags.BigIntLike | ts.TypeFlags.ESSymbolLike | ts.TypeFlags.Index;
+  const containsPrimitive = (part: ts.Type): boolean =>
+    part.isUnionOrIntersection() ? part.types.some(containsPrimitive) : !!(part.flags & flags);
+  return t && containsPrimitive(t) ? { primitiveConstraint: true } : {};
 }
 
 function convertTypeParams(node: Node): ApiTypeParameter[] {
@@ -982,6 +339,7 @@ function convertTypeParams(node: Node): ApiTypeParameter[] {
     const d = tp.getDefault();
     return {
       name: tp.getName(),
+      ...primitiveConstraint(c?.getType()),
       constraint: c ? { text: normalizeTypeText(c.getText()) } : undefined,
       hasDefault: d != null,
       default: d ? { text: normalizeTypeText(d.getText()) } : undefined,
@@ -989,12 +347,41 @@ function convertTypeParams(node: Node): ApiTypeParameter[] {
   });
 }
 
+function restMetadata(type: Type, rest: boolean): Partial<Pick<ApiParameter, 'restMinLength' | 'isOptional'>> {
+  if (!rest) return {};
+  const variants = type.isUnion() ? type.getUnionTypes() : [type];
+  const minimum = Math.min(...variants.map((t) =>
+    t.isTuple() ? (t.compilerType.target as ts.TupleType).minLength : 0,
+  ));
+  return minimum > 0 ? { restMinLength: minimum, isOptional: false } : {};
+}
+
+function predicateMetadata(node: Node, signature?: ts.Signature): Pick<ApiFunctionSignature, 'predicate'> {
+  const checker = node.getProject().getTypeChecker().compilerObject;
+  const sig = signature ?? checker.getSignatureFromDeclaration(node.compilerNode as ts.SignatureDeclaration);
+  const p = sig && checker.getTypePredicateOfSignature(sig);
+  if (!p) return {};
+  // Named classes may be opaque outside this checker. Retain evidence that
+  // a new union member cannot be assigned to any of the retained members.
+  const members = p.type?.isUnion() ? p.type.types : [];
+  const union = members.length && members.length <= 32 ? members.map(type => ({
+    text: normalizeTypeText(checker.typeToString(type, node.compilerNode, ts.TypeFormatFlags.NoTruncation)),
+    independent: members.every(other => other === type || !checker.isTypeAssignableTo(type, other)),
+  })) : undefined;
+  return { predicate: {
+    ...(union && { union }),
+    subject: p.parameterIndex ?? 'this',
+    asserts: p.kind === ts.TypePredicateKind.AssertsIdentifier || p.kind === ts.TypePredicateKind.AssertsThis,
+    target: p.type ? normalizeTypeText(checker.typeToString(p.type, node.compilerNode)) : undefined,
+  } };
+}
+
 // Build an ApiFunctionSignature from a call/construct signature declaration.
 // These nodes expose the same parameter / return / type-parameter accessors as
 // function declarations but are not covered by convertFunctionSignatures' node
 // guards (and must not force the constructor's `void` return).
 // Whether a call may leave this argument out, which is what TypeScript decides:
-// a `?` or a rest always can, and a default can only when no required parameter
+// Rest tuples override this default in restMetadata. A default can only be omitted when no required parameter
 // follows it. `(x = 1, y: string)` still needs something in `x`'s place, and its
 // declaration file says `x: number | undefined`, not `x?: number`.
 // Duck-typed because these nodes reach here from three different paths.
@@ -1015,17 +402,18 @@ function paramIsOptional(param: ParamLike | undefined): boolean | undefined {
 
 function convertSignatureFromNode(node: Node): ApiFunctionSignature {
   const n = node as any;
-  const params: ApiParameter[] = (n.getParameters?.() ?? []).map((p: any) => ({
+  const params: ApiParameter[] = (n.getParameters?.() ?? []).map((p: any) => withParameterReads(p.getType(), node, {
     name: p.getName(),
     type: serializeType(p.getType(), node, p.getTypeNode?.()),
     isOptional: paramIsOptional(p) ?? p.isOptional?.() ?? false,
     isRest: p.isRestParameter?.() ?? false,
-  }));
+    ...restMetadata(p.getType(), p.isRestParameter?.() ?? false),
+  }, p));
   const returnNode = n.getReturnTypeNode?.();
   const returnType: SerializedType = n.getReturnType
     ? serializeType(n.getReturnType(), node, returnNode)
     : { text: 'unknown' };
-  return { parameters: params, returnType, typeParameters: convertTypeParams(node) };
+  return { parameters: params, returnType, ...predicateMetadata(node), typeParameters: convertTypeParams(node) };
 }
 
 function convertFunction(name: string, node: Node): ApiFunctionSymbol {
@@ -1044,7 +432,7 @@ function convertFunctionType(name: string, type: Type, contextNode: Node): ApiFu
       // ParameterDeclaration has isRestParameter(); use duck-typing since ts-morph
       // does not export a stable Node.isParameterDeclaration guard in all versions
       const isRest = !!(valueDecl as any)?.isRestParameter?.();
-      return {
+      return withParameterReads(paramType, contextNode, {
         name: p.getName(),
         type: serializeType(paramType, contextNode, (valueDecl as { getTypeNode?: () => Node | undefined } | undefined)?.getTypeNode?.()),
         // The symbol's Optional flag is set for a `?` property, never for a
@@ -1052,8 +440,10 @@ function convertFunctionType(name: string, type: Type, contextNode: Node): ApiFu
         // says what a call may leave out.
         isOptional: paramIsOptional(valueDecl as ParamLike | undefined) ?? p.isOptional(),
         isRest,
-      };
+        ...restMetadata(paramType, isRest),
+      }, valueDecl);
     }),
+    ...predicateMetadata(contextNode, sig.compilerSignature),
     returnType: serializeType(
       sig.getReturnType(),
       contextNode,
@@ -1072,6 +462,7 @@ function convertFunctionType(name: string, type: Type, contextNode: Node): ApiFu
       const defaultNode = (decl as { getDefault?: () => Node | undefined } | undefined)?.getDefault?.();
       return {
         name: tp.getSymbol()?.getName() ?? '?',
+        ...primitiveConstraint(constraintType),
         constraint: constraintType ? serializeType(constraintType, contextNode, constraintNode) : undefined,
         hasDefault: defaultType != null,
         default: defaultType ? serializeType(defaultType, contextNode, defaultNode) : undefined,
@@ -1092,12 +483,13 @@ function convertFunctionSignatures(node: Node): ApiFunctionSignature[] {
   }
 
   // EDGE-4: use node as context for getText() to avoid absolute path leakage
-  const params: ApiParameter[] = node.getParameters().map((p) => ({
+  const params: ApiParameter[] = node.getParameters().map((p) => withParameterReads(p.getType(), node, {
     name: p.getName(),
     type: serializeType(p.getType(), node, p.getTypeNode()),
     isOptional: paramIsOptional(p) ?? p.isOptional(),
     isRest: p.isRestParameter(),
-  }));
+    ...restMetadata(p.getType(), p.isRestParameter()),
+  }, p));
 
   const rawReturnType = (node as any).getReturnType?.();
   const returnTypeNode = (node as { getReturnTypeNode?: () => Node | undefined }).getReturnTypeNode?.();
@@ -1107,6 +499,7 @@ function convertFunctionSignatures(node: Node): ApiFunctionSignature[] {
 
   return [{
     parameters: params,
+    ...predicateMetadata(node),
     returnType,
     typeParameters: convertTypeParams(node),
   }];
@@ -1263,6 +656,16 @@ function convertTypeAlias(name: string, node: Node): ApiTypeAliasSymbol {
   // TypeLiteral qualifies: unions, intersections, conditionals, mapped types, and
   // function-type aliases are NOT decomposed and keep their text comparison.
   const typeNode = node.getTypeNode();
+  const union = node.getType().compilerType;
+  if (!result.typeParameters.length && union.isUnion() && typeNode && Node.isUnionTypeNode(typeNode)) {
+    // A class may be opaque in the standalone variance probe. Ask the
+    // original checker whether each primitive is already covered.
+    const checker = node.getProject().getTypeChecker().compilerObject;
+    const primitives = [checker.getStringType(), checker.getNumberType(), checker.getBooleanType(),
+      checker.getBigIntType(), checker.getESSymbolType()];
+    result.unionPrimitives = primitives.filter(t => checker.isTypeAssignableTo(t, union))
+      .map(t => checker.typeToString(t));
+  }
   if (typeNode && Node.isTypeLiteral(typeNode)) {
     result.objectMembers = extractObjectMembers(typeNode);
   }
@@ -1309,6 +712,27 @@ function convertEnum(name: string, node: Node): ApiEnumSymbol {
 // consulted here.
 function hasHeritageClause(node: ClassDeclaration): boolean {
   return node.getExtends() !== undefined;
+}
+
+// Include library bases such as Date, which need not be exported by the package.
+function inheritedPublicMembers(node: ClassDeclaration): string[] | undefined {
+  const bases = node.getBaseTypes();
+  if (!bases.length || bases.some((base) => base.isAny() || base.isUnknown())) return undefined;
+  const names = new Set<string>();
+  for (const base of bases) {
+    for (const member of base.getProperties()) {
+      const name = member.getName();
+      // Symbol IDs are local to a compiler run and cannot be compared as names.
+      if (name.startsWith('__@') || name.startsWith('#')) continue;
+      const visible = member.getDeclarations().some((decl) => {
+        const flags = ts.getCombinedModifierFlags(decl.compilerNode as ts.Declaration);
+        return !(flags & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected | ts.ModifierFlags.Static)) &&
+          !decl.getFirstChildByKind(SyntaxKind.PrivateIdentifier);
+      });
+      if (visible) names.add(name);
+    }
+  }
+  return [...names].sort();
 }
 
 function convertClass(name: string, node: Node): ApiClassSymbol {
@@ -1507,6 +931,9 @@ function convertClass(name: string, node: Node): ApiClassSymbol {
     properties,
     typeParameters: convertTypeParams(node),
     heritage,
+    ...(extendsClause && !extendsClause.getTypeArguments().length && Node.isIdentifier(extendsClause.getExpression())
+      ? { implicitBase: extendsClause.getExpression().getText() } : {}),
+    inheritedMembers: extendsClause ? inheritedPublicMembers(node) : undefined,
     hasNonPublicMembers,
     hasIndexSignature,
   };

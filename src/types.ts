@@ -23,6 +23,7 @@ export type ChangeKind =
   | 'required-property-added'
   | 'property-type-changed'
   | 'enum-member-removed'
+  | 'class-became-nominal'
   | 'class-method-removed'
   | 'class-property-removed'
   | 'generic-param-required'
@@ -52,6 +53,7 @@ export type ChangeKind =
   | 'interface-call-signature-changed'
   | 'interface-construct-signature-changed'
   | 'index-signature-changed'
+  | 'class-heritage-changed'
   | 'interface-heritage-changed'
   | 'class-constructor-visibility-narrowed'
   // MINOR
