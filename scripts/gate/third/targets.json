@@ -1,0 +1,62 @@
+{
+  "@babel/types@8.0.10->8.1.0": {
+    "file": "babel-nodes.ts",
+    "api": "Node",
+    "kind": "type-alias-changed"
+  },
+  "@babel/types@8.1.6->8.1.8": {
+    "file": "babel-module.ts",
+    "api": "TSModuleDeclaration.body",
+    "kind": "property-type-changed"
+  },
+  "@playwright/test@1.63.0->1.64.0": {
+    "file": "playwright-snapshots.ts",
+    "api": "FullConfig.updateSnapshots",
+    "kind": "property-type-changed"
+  },
+  "@playwright/test@1.65.2->1.66.0": {
+    "file": "playwright-retries.ts",
+    "api": "Config.retries",
+    "kind": "property-type-changed"
+  },
+  "vue@3.3.13->3.4.0": {
+    "file": "vue-config.ts",
+    "api": "AppConfig.unwrapInjectedRef",
+    "kind": "property-removed"
+  },
+  "@floating-ui/dom@1.5.4->1.6.0": {
+    "file": "floating-platform.ts",
+    "api": "Platform.isRTL",
+    "kind": "interface-property-became-required"
+  },
+  "chart.js@4.4.9->4.5.0": {
+    "file": "chart-ticks.ts",
+    "api": "Ticks",
+    "kind": "variable-type-changed"
+  },
+  "chart.js@4.5.1->4.6.1": {
+    "file": "chart-width.ts",
+    "api": "GridLineOptions.tickWidth",
+    "kind": "property-type-changed"
+  },
+  "sharp@0.32.6->0.33.0": {
+    "file": "sharp-trim.ts",
+    "api": "Sharp.trim",
+    "kind": "interface-method-signature-changed"
+  },
+  "sharp@0.33.5->0.34.0": {
+    "file": "sharp-versions.ts",
+    "api": "versions",
+    "kind": "variable-type-changed"
+  },
+  "sharp@0.34.5->0.35.0": {
+    "file": "sharp.ts",
+    "api": ".",
+    "kind": "entrypoint-removed"
+  },
+  "@types/estree@1.0.8->1.0.9": {
+    "file": "estree-key.ts",
+    "api": "Property.key",
+    "kind": "property-type-changed"
+  }
+}

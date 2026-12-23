@@ -1,0 +1,289 @@
+{
+  "sha256": "bd6e108fa34ce3906f982e46e3e2af344206a9e074611ac38258acbca61f94b6",
+  "cases": {
+    "undici@8.11.2->8.12.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "undici-options.ts",
+          "message": "consumer.ts(3,59): error TS2322: Type 'boolean | undefined' is not assignable to type 'boolean'."
+        }
+      ]
+    },
+    "undici@8.12.4->8.13.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "undici@8.13.1->8.14.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "fastify@5.9.0->5.10.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "fastify@5.10.0->5.11.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "fastify@5.11.3->5.12.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "ofetch@1.2.1->1.3.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "ofetch@1.3.4->1.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "ofetch@1.4.1->1.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "date-fns@4.1.0->4.2.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "date-fns.ts",
+          "message": "consumer.ts(1,61): error TS7016: Could not find a declaration file for module 'date-fns'. '<workspace>/node_modules/date-fns/index.js' implicitly has an 'any' type."
+        }
+      ]
+    },
+    "date-fns@4.2.1->4.3.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "date-fns@4.3.0->4.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "esbuild@0.25.12->0.26.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "esbuild@0.26.0->0.27.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "esbuild@0.27.7->0.28.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "vite@8.1.7->8.2.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "vite-hmr.ts",
+          "message": "consumer.ts(3,64): error TS2339: Property 'url' does not exist on type 'Update'."
+        }
+      ]
+    },
+    "vite@8.2.6->8.3.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "vite@8.3.8->8.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "rollup@5.0.3->5.0.4": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "rollup@5.0.4->5.1.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "rollup@5.1.0->5.2.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "prettier@3.7.4->3.8.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "prettier@3.8.5->3.9.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "prettier@3.9.10->3.10.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "prettier-comment.ts",
+          "message": "consumer.ts(3,3): error TS2322: Type 'boolean' is not assignable to type 'void'."
+        }
+      ]
+    },
+    "dotenv@18.0.7->18.0.8": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "dotenv-output.ts",
+          "message": "consumer.ts(2,64): error TS2322: Type 'string | undefined' is not assignable to type 'string'."
+        }
+      ]
+    },
+    "dotenv@18.0.8->18.0.9": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "dotenv@18.0.9->18.0.10": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "graphql@17.0.0->17.0.1": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "graphql@17.0.1->17.0.2": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "graphql@17.0.2->17.1.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@tanstack/query-core@5.105.3->5.106.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@tanstack/query-core@5.106.1->5.107.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@tanstack/query-core@5.107.2->5.108.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "immer@11.0.1->11.1.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "immer@11.1.23->11.2.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "immer@11.2.13->11.2.14": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "mobx@7.0.6->7.1.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "mobx@7.1.6->7.1.7": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "mobx@7.1.7->7.1.8": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@reduxjs/toolkit@2.13.0->2.14.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@reduxjs/toolkit@2.14.0->2.15.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@reduxjs/toolkit@2.15.0->2.16.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "toolkit-listener.ts",
+          "message": "consumer.ts(4,27): error TS7053: Element implicitly has an 'any' type because expression of type '\"effect\" | \"predicate\" | \"fork\"' can't be used to index type '{ effect: number; predicate: number; }'."
+        }
+      ]
+    },
+    "decimal.js@10.3.1->10.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "decimal.js@10.4.3->10.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "decimal.js@10.5.0->10.6.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "decimal-input.ts",
+          "message": "consumer.ts(3,69): error TS2339: Property 'toNumber' does not exist on type 'bigint | Decimal'."
+        }
+      ]
+    },
+    "@babel/parser@8.0.10->8.1.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@babel/parser@8.1.7->8.1.8": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@babel/parser@8.1.8->8.1.9": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "marked@18.1.3->18.2.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "marked@18.2.1->18.3.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "marked@18.3.0->18.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "yaml@2.6.1->2.7.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "yaml@2.7.1->2.8.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "yaml@2.8.4->2.9.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "ajv@8.16.0->8.17.1": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "ajv@8.17.1->8.18.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "ajv@8.18.0->8.20.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "eventemitter3@5.0.1->5.0.2": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "eventemitter3-named.ts",
+          "message": "consumer.ts(2,20): error TS1361: 'EventEmitter' cannot be used as a value because it was imported using 'import type'."
+        },
+        {
+          "file": "eventemitter3-named.ts",
+          "message": "consumer.ts(3,20): error TS7006: Parameter 'n' implicitly has an 'any' type."
+        }
+      ]
+    },
+    "eventemitter3@5.0.2->5.0.3": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "eventemitter3@5.0.3->5.0.4": {
+      "broken": false,
+      "diagnostics": []
+    }
+  }
+}

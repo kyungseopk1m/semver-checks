@@ -1,0 +1,67 @@
+{
+  "tinybench@6.0.3->6.1.0": {
+    "file": "tinybench-events.ts",
+    "api": "BenchEvents",
+    "kind": "type-alias-changed"
+  },
+  "tinybench@6.1.6->6.2.0": {
+    "file": "tinybench-abort.ts",
+    "api": "BenchEvent.task",
+    "kind": "class-property-type-changed"
+  },
+  "tinypool@2.1.2->2.2.0": {
+    "file": "tinypool-file.ts",
+    "api": "Options.filename",
+    "kind": "property-type-changed"
+  },
+  "@clack/prompts@1.7.0->1.8.0": {
+    "file": "prompts-bar.ts",
+    "api": "symbolBar",
+    "kind": "return-type-changed"
+  },
+  "@clack/prompts@1.8.1->1.9.0": {
+    "file": "prompts-footer.ts",
+    "api": "formatInstructionFooter",
+    "kind": "required-param-added"
+  },
+  "magic-string@1.2.3->1.3.1": {
+    "file": "magic-string-map.ts",
+    "api": "SourceMapOptions.hires",
+    "kind": "property-type-changed"
+  },
+  "lightningcss@1.30.2->1.31.0": {
+    "file": "lightningcss-container.ts",
+    "api": "ContainerType",
+    "kind": "type-alias-changed"
+  },
+  "lightningcss@1.31.1->1.32.0": {
+    "file": "lightningcss-dependency.ts",
+    "api": "Dependency",
+    "kind": "type-alias-changed"
+  },
+  "lightningcss@1.32.0->1.33.0": {
+    "file": "lightningcss-rotate.ts",
+    "api": "Rotate",
+    "kind": "export-removed"
+  },
+  "mysql2@3.24.6->3.25.0": {
+    "file": "mysql2-tls.ts",
+    "api": "SslOptions.pfx",
+    "kind": "property-type-changed"
+  },
+  "immutable@5.0.3->5.1.0": {
+    "file": "immutable.ts",
+    "api": ".",
+    "kind": "entrypoint-removed"
+  },
+  "immutable@5.2.0->5.2.1": {
+    "file": "immutable-path.ts",
+    "api": "Map.setIn.keyPath",
+    "kind": "param-type-changed"
+  },
+  "@types/semver@7.5.8->7.7.0": {
+    "file": "semver-release.ts",
+    "api": "ReleaseType",
+    "kind": "type-alias-changed"
+  }
+}

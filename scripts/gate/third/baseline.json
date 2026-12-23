@@ -1,0 +1,286 @@
+{
+  "analyzerSource": "4ac1f663064a7f714a7977f4b4672346007edb46e0663225ac96e0a7a9a1666a",
+  "summary": {
+    "mode": "third",
+    "sha256": "5d2b608f4c06428bf4a1b8c6d436a05e07044e25611a39e8a1bf1203f729a9fe",
+    "scored": 57,
+    "unanswered": 3,
+    "strict": {
+      "TP": 9,
+      "FP": 7,
+      "FN": 1,
+      "TN": 40,
+      "accuracy": 0.8596491228070176,
+      "precision": 0.5625,
+      "recall": 0.9,
+      "f1": 0.6923076923076923
+    },
+    "review": {
+      "TP": 10,
+      "FP": 17,
+      "FN": 0,
+      "TN": 30,
+      "accuracy": 0.7017543859649122,
+      "precision": 0.37037037037037035,
+      "recall": 1,
+      "f1": 0.5405405405405406
+    },
+    "targets": 10,
+    "proven": 4,
+    "reviewed": 8
+  },
+  "decisions": {
+    "@babel/types@8.0.10->8.1.0": {
+      "strict": true,
+      "review": true,
+      "match": "proven"
+    },
+    "@babel/types@8.1.5->8.1.6": {
+      "strict": false,
+      "review": false
+    },
+    "@babel/types@8.1.6->8.1.8": {
+      "strict": true,
+      "review": true,
+      "match": "proven"
+    },
+    "@swc/core@1.13.21->1.14.0": {
+      "strict": false,
+      "review": false
+    },
+    "@swc/core@1.14.0->1.15.0": {
+      "strict": false,
+      "review": false
+    },
+    "@swc/core@1.15.47->1.16.0": {
+      "strict": false,
+      "review": false
+    },
+    "webpack@5.111.1->5.112.0": {
+      "strict": true,
+      "review": true
+    },
+    "webpack@5.112.2->5.113.0": {
+      "strict": true,
+      "review": true
+    },
+    "webpack@5.113.0->5.114.0": {
+      "strict": true,
+      "review": true
+    },
+    "unplugin@3.5.0->3.6.0": {
+      "strict": false,
+      "review": true
+    },
+    "unplugin@3.6.0->3.7.0": {
+      "strict": false,
+      "review": true
+    },
+    "unplugin@3.7.0->3.8.0": {
+      "strict": false,
+      "review": true
+    },
+    "@playwright/test@1.63.0->1.64.0": {
+      "strict": null,
+      "review": null,
+      "match": "unanswered"
+    },
+    "@playwright/test@1.64.1->1.65.0": {
+      "strict": null,
+      "review": null
+    },
+    "@playwright/test@1.65.2->1.66.0": {
+      "strict": null,
+      "review": null,
+      "match": "unanswered"
+    },
+    "vue@3.2.47->3.3.0": {
+      "strict": false,
+      "review": false
+    },
+    "vue@3.3.13->3.4.0": {
+      "strict": false,
+      "review": true,
+      "match": "absent"
+    },
+    "vue@3.4.38->3.5.0": {
+      "strict": false,
+      "review": false
+    },
+    "svelte@5.60.2->5.61.0": {
+      "strict": false,
+      "review": true
+    },
+    "svelte@5.61.1->5.62.0": {
+      "strict": false,
+      "review": true
+    },
+    "svelte@5.62.0->5.63.0": {
+      "strict": false,
+      "review": false
+    },
+    "@floating-ui/dom@1.5.4->1.6.0": {
+      "strict": true,
+      "review": true,
+      "match": "review"
+    },
+    "@floating-ui/dom@1.6.13->1.7.0": {
+      "strict": false,
+      "review": false
+    },
+    "@floating-ui/dom@1.7.6->1.8.0": {
+      "strict": true,
+      "review": true
+    },
+    "chart.js@4.3.3->4.4.0": {
+      "strict": true,
+      "review": true
+    },
+    "chart.js@4.4.9->4.5.0": {
+      "strict": true,
+      "review": true,
+      "match": "review"
+    },
+    "chart.js@4.5.1->4.6.1": {
+      "strict": true,
+      "review": true,
+      "match": "review"
+    },
+    "@tiptap/core@3.32.3->3.33.0": {
+      "strict": false,
+      "review": false
+    },
+    "@tiptap/core@3.33.1->3.34.0": {
+      "strict": false,
+      "review": false
+    },
+    "@tiptap/core@3.34.0->3.35.0": {
+      "strict": false,
+      "review": false
+    },
+    "remeda@2.59.0->2.60.0": {
+      "strict": false,
+      "review": true
+    },
+    "remeda@2.60.0->2.61.0": {
+      "strict": true,
+      "review": true
+    },
+    "remeda@2.61.1->2.62.0": {
+      "strict": false,
+      "review": false
+    },
+    "ts-essentials@10.0.4->10.1.0": {
+      "strict": false,
+      "review": false
+    },
+    "ts-essentials@10.1.1->10.2.0": {
+      "strict": false,
+      "review": true
+    },
+    "ts-essentials@10.2.0->10.2.1": {
+      "strict": false,
+      "review": false
+    },
+    "neverthrow@8.0.0->8.1.0": {
+      "strict": false,
+      "review": false
+    },
+    "neverthrow@8.1.0->8.1.1": {
+      "strict": false,
+      "review": false
+    },
+    "neverthrow@8.1.1->8.2.0": {
+      "strict": false,
+      "review": false
+    },
+    "fp-ts@2.13.2->2.14.0": {
+      "strict": false,
+      "review": false
+    },
+    "fp-ts@2.14.0->2.15.0": {
+      "strict": false,
+      "review": false
+    },
+    "fp-ts@2.15.0->2.16.0": {
+      "strict": false,
+      "review": false
+    },
+    "uuid@14.0.0->14.0.1": {
+      "strict": false,
+      "review": false
+    },
+    "uuid@14.0.1->14.0.2": {
+      "strict": false,
+      "review": false
+    },
+    "uuid@14.0.2->14.0.3": {
+      "strict": false,
+      "review": false
+    },
+    "cheerio@1.0.0->1.1.0": {
+      "strict": false,
+      "review": true
+    },
+    "cheerio@1.1.1->1.1.2": {
+      "strict": false,
+      "review": false
+    },
+    "cheerio@1.1.2->1.2.0": {
+      "strict": false,
+      "review": false
+    },
+    "winston@3.16.0->3.17.0": {
+      "strict": false,
+      "review": false
+    },
+    "winston@3.17.0->3.18.0": {
+      "strict": false,
+      "review": false
+    },
+    "winston@3.18.3->3.19.0": {
+      "strict": false,
+      "review": false
+    },
+    "sharp@0.32.6->0.33.0": {
+      "strict": true,
+      "review": true,
+      "match": "proven"
+    },
+    "sharp@0.33.5->0.34.0": {
+      "strict": true,
+      "review": true,
+      "match": "review"
+    },
+    "sharp@0.34.5->0.35.0": {
+      "strict": true,
+      "review": true,
+      "match": "absent"
+    },
+    "@types/react@19.0.14->19.1.0": {
+      "strict": false,
+      "review": false
+    },
+    "@types/react@19.1.17->19.2.0": {
+      "strict": false,
+      "review": false
+    },
+    "@types/react@19.2.18->19.3.0": {
+      "strict": true,
+      "review": true
+    },
+    "@types/estree@1.0.8->1.0.9": {
+      "strict": true,
+      "review": true,
+      "match": "proven"
+    },
+    "@types/estree@1.0.9->1.0.10": {
+      "strict": false,
+      "review": true
+    },
+    "@types/estree@1.0.10->1.0.11": {
+      "strict": false,
+      "review": true
+    }
+  }
+}

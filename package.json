@@ -21,6 +21,12 @@
   },
   "scripts": {
     "test": "vitest run",
+    "gate:audit": "node scripts/gate/audit.mjs",
+    "gate:check": "node --test scripts/gate/benchmark.test.mjs",
+    "gate:regression": "npm run build && node scripts/gate/benchmark.mjs regression",
+    "gate:fourth": "npm run build && node scripts/gate/benchmark.mjs fourth",
+    "gate:third": "npm run build && node scripts/gate/benchmark.mjs third",
+    "gate:holdout": "npm run build && node scripts/gate/benchmark.mjs holdout",
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig-test.json",
     "build": "rm -fr dist/* && tsc -p tsconfig.json && tsc -p tsconfig-cjs.json && ./fixup.sh",

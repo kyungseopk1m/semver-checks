@@ -1,0 +1,257 @@
+{
+  "hono@4.12.18->4.12.19": {
+    "file": "hono.cloudflare-manifest.ts",
+    "api": "./cloudflare-workers#serveStatic.options",
+    "kind": "param-type-changed"
+  },
+  "hono@4.12.19->4.12.20": {
+    "file": "hono.jsx-children.ts",
+    "api": "./jsx#jsx.children",
+    "kind": "param-type-changed"
+  },
+  "hono@4.12.26->4.12.27": {
+    "file": "hono.jsxnode-local-contexts.ts",
+    "api": "./jsx#JSXNode.localContexts",
+    "kind": "class-property-removed"
+  },
+  "hono@4.12.28->4.12.29": {
+    "file": "hono.lambda-edge-result.ts",
+    "api": "./lambda-edge#handle",
+    "kind": "return-type-changed"
+  },
+  "hono@4.12.29->4.12.30": {
+    "file": "hono.wscontext-caller.ts",
+    "api": "./ws#WSContextInit.send",
+    "kind": "interface-method-signature-changed"
+  },
+  "hono@4.12.34->4.13.0": {
+    "file": "hono.jsxnode-suspended-context.ts",
+    "api": "./jsx#JSXNode.suspendedContext",
+    "kind": "class-property-removed"
+  },
+  "commander@9.3.0->9.4.0": {
+    "file": "commander.hook-event.ts",
+    "api": "HookEvent",
+    "kind": "type-alias-changed"
+  },
+  "commander@9.4.0->9.4.1": {
+    "file": "commander.option-value-source.ts",
+    "api": "OptionValueSource",
+    "kind": "type-alias-changed"
+  },
+  "commander@9.4.1->9.5.0": {
+    "file": "commander.help-implements.ts",
+    "api": "Help.showGlobalOptions",
+    "kind": "required-class-property-added"
+  },
+  "commander@10.0.0->10.0.1": {
+    "file": "commander.consumer.ts",
+    "api": "Option.optionFlags",
+    "kind": "class-property-removed"
+  },
+  "commander@11.0.0->11.1.0": {
+    "file": "commander.executable-dir.ts",
+    "api": "Command.executableDir",
+    "kind": "return-type-changed"
+  },
+  "commander@12.0.0->12.1.0": {
+    "file": "commander.consumer.ts",
+    "api": "Option.fullDescription",
+    "kind": "class-method-removed"
+  },
+  "ts-pattern@5.3.0->5.3.1": {
+    "file": "ts-pattern.consumer.ts",
+    "api": "ExhaustiveError",
+    "kind": "export-removed"
+  },
+  "ts-pattern@5.6.0->5.6.1": {
+    "file": "ts-pattern.is-matching-constraint.ts",
+    "api": "isMatching",
+    "kind": "generic-constraint-changed"
+  },
+  "ts-pattern@5.8.0->5.9.0": {
+    "file": "ts-pattern.consumer.ts",
+    "api": "./types#AnyPattern",
+    "kind": "export-removed"
+  },
+  "ky@1.7.5->1.8.0": {
+    "file": "ky.consumer.ts",
+    "api": "DownloadProgress",
+    "kind": "export-removed"
+  },
+  "ky@1.8.2->1.9.0": {
+    "file": "ky.response-promise-shape.ts",
+    "api": "ResponsePromise",
+    "kind": "type-alias-changed"
+  },
+  "ky@1.9.1->1.10.0": {
+    "file": "ky.search-params-option.ts",
+    "api": "SearchParamsOption",
+    "kind": "type-alias-changed"
+  },
+  "ky@1.11.0->1.12.0": {
+    "file": "ky.hook-arity.ts",
+    "api": "BeforeErrorHook",
+    "kind": "type-alias-changed"
+  },
+  "ky@1.12.0->1.13.0": {
+    "file": "ky.normalized-options.ts",
+    "api": "NormalizedOptions.context",
+    "kind": "required-property-added"
+  },
+  "ky@1.13.0->1.14.0": {
+    "file": "ky.after-response-return.ts",
+    "api": "AfterResponseHook",
+    "kind": "type-alias-changed"
+  },
+  "ky@1.14.1->1.14.2": {
+    "file": "ky.is-ky-error-predicate.ts",
+    "api": "isKyError",
+    "kind": "return-type-changed"
+  },
+  "got@14.6.4->14.6.5": {
+    "file": "got.extend-response-type.ts",
+    "api": "GotRequestFunction",
+    "kind": "interface-call-signature-changed"
+  },
+  "joi@18.1.2->18.2.0": {
+    "file": "joi.link-schema-implements.ts",
+    "api": "LinkSchema.maxRecursion",
+    "kind": "required-interface-method-added"
+  },
+  "bullmq@5.80.11->5.80.12": {
+    "file": "bullmq.bun-redis-handlers.ts",
+    "api": "BunRedisRawClient.onconnect",
+    "kind": "property-type-changed"
+  },
+  "rxjs@7.8.1->7.8.2": {
+    "file": "rxjs.consumer.ts",
+    "api": "Subscriber.next",
+    "kind": "class-method-signature-changed"
+  },
+  "@tanstack/react-store@0.8.1->0.9.0": {
+    "file": "tanstack-react-store.consumer.ts",
+    "api": "NoInfer",
+    "kind": "export-removed"
+  },
+  "zod@4.4.1->4.4.2": {
+    "file": "zod.preprocess-shape.ts",
+    "api": "preprocess",
+    "kind": "return-type-changed"
+  },
+  "valibot@1.3.1->1.4.0": {
+    "file": "valibot.flatten-issues-readonly.ts",
+    "api": "flatten.issues",
+    "kind": "param-type-changed"
+  },
+  "axios@1.16.1->1.17.0": {
+    "file": "axios.headers-to-json.ts",
+    "api": "AxiosHeaders.toJSON",
+    "kind": "return-type-changed"
+  },
+  "axios@1.18.0->1.18.1": {
+    "file": "axios.cancel-token.ts",
+    "api": "CancelToken.subscribe",
+    "kind": "required-interface-method-added"
+  },
+  "axios@1.18.1->1.19.0": {
+    "file": "axios.request-generic.ts",
+    "api": "Axios.request",
+    "kind": "return-type-changed"
+  },
+  "lru-cache@11.3.6->11.4.0": {
+    "file": "lru-cache.status-context.ts",
+    "api": "LRUCache.Status",
+    "kind": "generic-param-with-default"
+  },
+  "lru-cache@11.5.0->11.5.1": {
+    "file": "lru-cache.fetch-options-context.ts",
+    "api": "LRUCache.FetchOptionsNoContext.context",
+    "kind": "property-type-changed"
+  },
+  "@sinclair/typebox@0.34.51->0.34.52": {
+    "file": "typebox.compiler-stringutil.ts",
+    "api": "./compiler#StringUtil",
+    "kind": "export-removed"
+  },
+  "kysely@0.29.2->0.29.3": {
+    "file": "kysely.mssql-migration-lock.ts",
+    "api": "MssqlAdapter.acquireMigrationLock",
+    "kind": "required-param-added"
+  },
+  "jose@6.2.4->6.2.5": {
+    "file": "jose.resolved-key.ts",
+    "api": "ResolvedKey.key",
+    "kind": "property-type-changed"
+  },
+  "ioredis@5.8.1->5.8.2": {
+    "file": "ioredis.command-flags.ts",
+    "api": "Command.FLAGS",
+    "kind": "class-property-type-changed"
+  },
+  "ioredis@5.11.0->5.11.1": {
+    "file": "ioredis.retry-strategy.ts",
+    "api": "CommonRedisOptions.retryStrategy",
+    "kind": "property-type-changed"
+  },
+  "highlight.js@11.8.0->11.9.0": {
+    "file": "highlight-js.emitter.ts",
+    "api": "Emitter.startScope",
+    "kind": "required-interface-method-added"
+  },
+  "highlight.js@11.9.0->11.10.0": {
+    "file": "highlight-js.keywords-regexp.ts",
+    "api": "LanguageDetail.keywords",
+    "kind": "property-type-changed"
+  },
+  "clsx@2.1.0->2.1.1": {
+    "file": "clsx.consumer.ts",
+    "api": "ClassValue",
+    "kind": "type-alias-changed"
+  },
+  "p-limit@6.0.0->6.1.0": {
+    "file": "p-limit.consumer.ts",
+    "api": "LimitFunction.concurrency",
+    "kind": "required-property-added"
+  },
+  "undici@8.11.2->8.12.0": {
+    "file": "undici-options.ts",
+    "api": "interceptors.ResponseErrorInterceptorOpts.throwOnError",
+    "kind": "property-type-changed"
+  },
+  "date-fns@4.1.0->4.2.0": {
+    "file": "date-fns.ts",
+    "api": ".",
+    "kind": "entrypoint-removed"
+  },
+  "vite@8.1.7->8.2.0": {
+    "file": "vite-hmr.ts",
+    "api": "Update.url",
+    "kind": "property-removed"
+  },
+  "prettier@3.9.10->3.10.0": {
+    "file": "prettier-comment.ts",
+    "api": "util.addLeadingComment",
+    "kind": "return-type-changed"
+  },
+  "dotenv@18.0.7->18.0.8": {
+    "file": "dotenv-output.ts",
+    "api": "DotenvPopulateOutput",
+    "kind": "index-signature-changed"
+  },
+  "@reduxjs/toolkit@2.15.0->2.16.0": {
+    "file": "toolkit-listener.ts",
+    "api": "createListenerMiddleware.middlewareOptions.onError.arg1.raisedBy",
+    "kind": "param-type-changed"
+  },
+  "decimal.js@10.5.0->10.6.0": {
+    "file": "decimal-input.ts",
+    "api": "Decimal.Value",
+    "kind": "type-alias-changed"
+  },
+  "eventemitter3@5.0.1->5.0.2": {
+    "file": "eventemitter3-named.ts",
+    "api": "EventEmitter",
+    "kind": "export-removed"
+  }
+}

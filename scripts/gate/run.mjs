@@ -105,7 +105,7 @@ function run(cmd, args, cwd, timeoutMs) {
   });
 }
 
-async function pool(items, concurrency, worker) {
+export async function pool(items, concurrency, worker) {
   const results = new Array(items.length);
   let idx = 0;
   await Promise.all(
@@ -165,7 +165,7 @@ async function oracleFor(pkg, ver, consumer, cfg) {
 
 // ---------------------------------------------------------------- tool
 
-async function toolFor({ pkg, old, nw }) {
+export async function toolFor({ pkg, old, nw }, includeChanges = false) {
   const r = await run(
     'node',
     [BIN, 'compare', `npm:${pkg}@${old}`, `npm:${pkg}@${nw}`, '--format', 'json'],
@@ -195,6 +195,7 @@ async function toolFor({ pkg, old, nw }) {
   }
   return {
     outcome: 'ok',
+    ...(includeChanges && { changes: parsed.changes }),
     majorProven: parsed.summary.majorProven,
     majorReview: parsed.summary.majorReview,
     major: parsed.summary.major,
@@ -324,4 +325,4 @@ async function main() {
   console.log(`\nwrote ${OUT}`);
 }
 
-main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

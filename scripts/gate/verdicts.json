@@ -1,0 +1,560 @@
+{
+  "sha256": "c605d4622e521cd10c6ff51c39b51de8e1c9c57493314223d43b617df04958fe",
+  "cases": {
+    "hono@4.12.18->4.12.19": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "hono@4.12.19->4.12.20": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "hono@4.12.26->4.12.27": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "hono@4.12.28->4.12.29": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "hono@4.12.29->4.12.30": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "hono@4.12.34->4.13.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "commander@9.3.0->9.4.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "commander@9.4.0->9.4.1": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "commander@9.4.1->9.5.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "commander@10.0.0->10.0.1": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "commander@11.0.0->11.1.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "commander@12.0.0->12.1.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "commander@14.0.1->14.0.2": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "ts-pattern@5.3.0->5.3.1": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ts-pattern@5.5.0->5.6.0": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "ts-pattern@5.6.0->5.6.1": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ts-pattern@5.6.1->5.6.2": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "ts-pattern@5.8.0->5.9.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ky@1.7.5->1.8.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ky@1.8.2->1.9.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ky@1.9.1->1.10.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ky@1.11.0->1.12.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ky@1.12.0->1.13.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ky@1.13.0->1.14.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ky@1.14.1->1.14.2": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "got@14.6.3->14.6.4": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "got@14.6.4->14.6.5": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "got@14.6.5->14.6.6": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "got@15.0.6->15.0.7": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "got@15.0.7->15.1.0": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "joi@17.13.1->17.13.2": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "joi@17.13.2->17.13.3": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "joi@17.13.3->17.13.4": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "joi@18.1.2->18.2.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "joi@18.2.2->18.2.3": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "bullmq@5.80.1->5.80.2": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "bullmq@5.80.5->5.80.6": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "bullmq@5.80.11->5.80.12": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "bullmq@5.80.12->5.81.0": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "rxjs@7.8.0->7.8.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "rxjs@7.8.1->7.8.2": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "@tanstack/react-store@0.7.7->0.8.0": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "@tanstack/react-store@0.8.1->0.9.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "zod@4.3.6->4.4.0": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "zod@4.4.0->4.4.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "zod@4.4.1->4.4.2": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "zod@4.4.2->4.4.3": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "valibot@1.3.0->1.3.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "valibot@1.3.1->1.4.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "valibot@1.4.0->1.4.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "valibot@1.4.1->1.4.2": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "axios@1.16.1->1.17.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "axios@1.17.0->1.18.0": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "axios@1.18.0->1.18.1": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "axios@1.18.1->1.19.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "lru-cache@11.3.6->11.4.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "lru-cache@11.4.0->11.5.0": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "lru-cache@11.5.0->11.5.1": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "lru-cache@11.5.1->11.5.2": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "execa@9.5.2->9.5.3": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "execa@9.5.3->9.6.0": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "execa@9.6.0->9.6.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "execa@10.0.0->10.0.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "pino@10.1.1->10.2.0": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "pino@10.2.0->10.2.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "pino@10.2.1->10.3.0": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "pino@10.3.0->10.3.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "zustand@5.0.11->5.0.12": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "zustand@5.0.12->5.0.13": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "zustand@5.0.13->5.0.14": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "zustand@5.0.14->5.0.15": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "@sinclair/typebox@0.34.48->0.34.49": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "@sinclair/typebox@0.34.49->0.34.50": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "@sinclair/typebox@0.34.50->0.34.51": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "@sinclair/typebox@0.34.51->0.34.52": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "kysely@0.29.0->0.29.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "kysely@0.29.1->0.29.2": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "kysely@0.29.2->0.29.3": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "kysely@0.29.3->0.29.4": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "kysely@0.29.4->0.29.5": {
+      "broken": false,
+      "strict": false,
+      "review": true
+    },
+    "jose@6.1.2->6.1.3": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "jose@6.1.3->6.2.0": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "jose@6.2.0->6.2.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "jose@6.2.1->6.2.2": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "jose@6.2.2->6.2.3": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "jose@6.2.3->6.2.4": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "jose@6.2.4->6.2.5": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "jose@6.2.8->6.2.9": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "dayjs@1.11.13->1.11.14": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "dayjs@1.11.16->1.11.17": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "dayjs@1.11.17->1.11.18": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "dayjs@1.11.18->1.11.19": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "dayjs@1.11.19->1.11.20": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "dayjs@1.11.20->1.11.21": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "dayjs@1.11.21->1.11.22": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "dayjs@1.11.22->1.11.23": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "ioredis@5.8.0->5.8.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "ioredis@5.8.1->5.8.2": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "ioredis@5.9.0->5.9.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "ioredis@5.9.1->5.9.2": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "ioredis@5.9.2->5.9.3": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "ioredis@5.10.0->5.10.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "ioredis@5.11.0->5.11.1": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "highlight.js@11.8.0->11.9.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "highlight.js@11.9.0->11.10.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "highlight.js@11.10.0->11.11.0": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "highlight.js@11.11.0->11.11.1": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "highlight.js@11.11.1->11.11.2": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "highlight.js@11.11.2->11.12.0": {
+      "broken": false,
+      "strict": false,
+      "review": false
+    },
+    "clsx@2.1.0->2.1.1": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    },
+    "p-limit@6.0.0->6.1.0": {
+      "broken": true,
+      "strict": true,
+      "review": true
+    }
+  }
+}

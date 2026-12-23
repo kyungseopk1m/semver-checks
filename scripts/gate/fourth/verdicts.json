@@ -1,0 +1,310 @@
+{
+  "sha256": "898fa82ef9f28fbeb502d54b8ed3fe8c9abd12686a14fccc5126e41feb6d78dd",
+  "cases": {
+    "tinybench@6.0.3->6.1.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "tinybench-events.ts",
+          "message": "consumer.ts(2,14): error TS2741: Property 'warning' is missing in type '{ abort: string; add: string; complete: string; cycle: string; error: string; remove: string; reset: string; start: string; warmup: string; }' but required in type 'Record<BenchEvents, string>'."
+        }
+      ]
+    },
+    "tinybench@6.1.6->6.2.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "tinybench-abort.ts",
+          "message": "consumer.ts(2,52): error TS2322: Type 'Task | undefined' is not assignable to type 'undefined'."
+        }
+      ]
+    },
+    "tinybench@6.2.5->6.2.6": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "tinypool@2.0.0->2.1.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "tinypool@2.1.1->2.1.2": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "tinypool@2.1.2->2.2.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "tinypool-file.ts",
+          "message": "consumer.ts(2,45): error TS2322: Type 'string | URL' is not assignable to type 'string'."
+        }
+      ]
+    },
+    "consola@3.1.0->3.2.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "consola@3.2.3->3.3.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "consola@3.3.3->3.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@clack/prompts@1.6.0->1.7.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@clack/prompts@1.7.0->1.8.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "prompts-bar.ts",
+          "message": "consumer.ts(2,68): error TS2322: Type 'string | undefined' is not assignable to type 'string'."
+        }
+      ]
+    },
+    "@clack/prompts@1.8.1->1.9.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "prompts-footer.ts",
+          "message": "consumer.ts(2,21): error TS2554: Expected 3 arguments, but got 2."
+        }
+      ]
+    },
+    "yup@1.4.0->1.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "yup@1.5.0->1.6.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "yup@1.6.1->1.7.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "xstate@5.30.0->5.31.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "xstate@5.31.1->5.32.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "xstate@5.32.6->5.33.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "nanostores@1.2.0->1.3.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "nanostores@1.3.0->1.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "nanostores@1.4.2->1.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "preact@11.0.2->11.1.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "preact@11.1.1->11.2.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "preact@11.2.0->11.3.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@codemirror/state@6.4.1->6.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@codemirror/state@6.5.4->6.6.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@codemirror/state@6.6.0->6.7.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "prosemirror-model@1.23.0->1.24.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "prosemirror-model@1.24.1->1.25.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "prosemirror-model@1.25.13->1.26.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "acorn@8.16.0->8.17.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "acorn@8.17.0->8.18.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "acorn@8.18.0->8.19.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "magic-string@1.2.3->1.3.1": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "magic-string-map.ts",
+          "message": "consumer.ts(2,68): error TS2322: Type 'boolean | \"boundary\" | \"experimental-range\"' is not assignable to type 'boolean | \"boundary\"'."
+        }
+      ]
+    },
+    "magic-string@1.3.2->1.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "magic-string@1.4.5->1.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "postcss@8.2.15->8.3.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "postcss@8.3.11->8.4.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "postcss@8.4.49->8.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "lightningcss@1.30.2->1.31.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "lightningcss-container.ts",
+          "message": "consumer.ts(2,14): error TS2741: Property '\"scroll-state\"' is missing in type '{ normal: number; 'inline-size': number; size: number; }' but required in type 'Record<ContainerType, number>'."
+        }
+      ]
+    },
+    "lightningcss@1.31.1->1.32.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "lightningcss-dependency.ts",
+          "message": "consumer.ts(2,49): error TS2339: Property 'url' does not exist on type 'Dependency'."
+        }
+      ]
+    },
+    "lightningcss@1.32.0->1.33.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "lightningcss-rotate.ts",
+          "message": "consumer.ts(2,39): error TS2339: Property 'angle' does not exist on type 'Rotate'."
+        }
+      ]
+    },
+    "socket.io@4.5.4->4.6.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "socket.io@4.6.2->4.7.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "socket.io@4.7.5->4.8.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "mysql2@3.24.6->3.25.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "mysql2-tls.ts",
+          "message": "consumer.ts(2,50): error TS2322: Type 'string | Buffer<ArrayBufferLike> | (string | Buffer<ArrayBufferLike> | PxfObject)[]' is not assignable to type 'string'."
+        }
+      ]
+    },
+    "mysql2@3.25.0->3.26.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "mysql2@3.26.7->3.27.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "fast-xml-parser@5.9.3->5.10.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "fast-xml-parser@5.10.1->5.11.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "fast-xml-parser@5.11.2->5.12.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "immutable@5.0.3->5.1.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "immutable.ts",
+          "message": "consumer.ts(1,22): error TS7016: Could not find a declaration file for module 'immutable'. '<workspace>/node_modules/immutable/dist/immutable.js' implicitly has an 'any' type."
+        }
+      ]
+    },
+    "immutable@5.1.10->5.2.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "immutable@5.2.0->5.2.1": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "immutable-path.ts",
+          "message": "consumer.ts(2,83): error TS2345: Argument of type 'Iterable<string>' is not assignable to parameter of type 'KeyPath<unknown>'."
+        }
+      ]
+    },
+    "@types/ws@8.2.3->8.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@types/ws@8.5.14->8.18.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@types/ws@8.18.1->8.18.2": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@types/semver@7.3.13->7.5.0": {
+      "broken": false,
+      "diagnostics": []
+    },
+    "@types/semver@7.5.8->7.7.0": {
+      "broken": true,
+      "diagnostics": [
+        {
+          "file": "semver-release.ts",
+          "message": "consumer.ts(2,14): error TS2741: Property 'release' is missing in type '{ major: number; premajor: number; minor: number; preminor: number; patch: number; prepatch: number; prerelease: number; }' but required in type 'Record<ReleaseType, number>'."
+        }
+      ]
+    },
+    "@types/semver@7.7.1->7.8.0": {
+      "broken": false,
+      "diagnostics": []
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "fastify@5.9.0->5.10.0": {
+    "file": "fastify-errors.ts",
+    "api": "FastifyErrorCodes",
+    "kind": "type-alias-changed"
+  },
+  "fastify@5.10.0->5.11.0": {
+    "file": "fastify-query.ts",
+    "api": "FastifyInstance.query",
+    "kind": "required-property-added"
+  },
+  "ofetch@1.2.1->1.3.0": {
+    "file": "ofetch-response.ts",
+    "api": "FetchOptions.response",
+    "kind": "property-removed"
+  },
+  "ofetch@1.3.4->1.4.0": {
+    "file": "ofetch-retry.ts",
+    "api": "FetchOptions.retryDelay",
+    "kind": "property-type-changed"
+  },
+  "vite@8.2.6->8.3.0": {
+    "file": "vite-watch.ts",
+    "api": "ServerOptions.watch"
+  },
+  "vite@8.3.8->8.4.0": {
+    "file": "vite-optimize.ts",
+    "api": "DepOptimizationConfig.rollupOptions",
+    "kind": "property-removed"
+  },
+  "prettier@3.8.5->3.9.0": {
+    "file": "prettier-printer.ts",
+    "api": "Printer.print.print",
+    "kind": "param-type-changed"
+  },
+  "graphql@17.0.1->17.0.2": {
+    "file": "graphql-danger.ts",
+    "api": "DangerousChangeType",
+    "kind": "variable-type-changed"
+  },
+  "graphql@17.0.2->17.1.0": {
+    "file": "graphql-lexer.ts",
+    "api": "Lexer._maxComments",
+    "kind": "required-class-property-added"
+  },
+  "mobx@7.0.6->7.1.0": {
+    "file": "mobx-computed.ts",
+    "api": "IComputedValue.set",
+    "kind": "interface-method-removed"
+  },
+  "@reduxjs/toolkit@2.13.0->2.14.0": {
+    "file": "toolkit-entity.ts",
+    "api": "EntitySelectors.selectByIds",
+    "kind": "required-property-added"
+  },
+  "@reduxjs/toolkit@2.14.0->2.15.0": {
+    "file": "toolkit-fork.ts",
+    "api": "ForkedTaskAPI.fork",
+    "kind": "required-interface-method-added"
+  },
+  "decimal.js@10.4.3->10.5.0": {
+    "file": "decimal-constructor.ts",
+    "api": "Decimal"
+  },
+  "marked@18.1.3->18.2.0": {
+    "file": "marked-list.ts",
+    "api": "Rules.other",
+    "kind": "property-type-changed"
+  },
+  "marked@18.2.1->18.3.0": {
+    "file": "marked-table.ts",
+    "api": "Rules.other",
+    "kind": "property-type-changed"
+  },
+  "marked@18.3.0->18.4.0": {
+    "file": "marked-space.ts",
+    "api": "Rules.other",
+    "kind": "property-type-changed"
+  },
+  "yaml@2.6.1->2.7.0": {
+    "file": "yaml-alias.ts",
+    "api": "Alias.toJSON",
+    "kind": "return-type-changed"
+  }
+}

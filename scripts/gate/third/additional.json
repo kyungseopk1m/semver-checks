@@ -1,0 +1,102 @@
+{
+  "webpack@5.111.1->5.112.0": {
+    "file": "webpack-lazy.ts",
+    "api": "dependencies.HarmonyImportDependency.LAZY_UNTIL_LOCAL",
+    "kind": "class-property-removed"
+  },
+  "webpack@5.112.2->5.113.0": {
+    "file": "webpack-comparator.ts",
+    "api": "ModuleFilenameHelpers.replaceDuplicates.comparator",
+    "kind": "param-type-changed"
+  },
+  "webpack@5.113.0->5.114.0": {
+    "file": "webpack-schema.ts",
+    "api": "AllCodeGenerationSchemas.htmlPublicPathText",
+    "kind": "property-removed"
+  },
+  "unplugin@3.5.0->3.6.0": {
+    "file": "unplugin-source.ts",
+    "api": "./rspack/loaders/load#default.source",
+    "kind": "param-type-changed"
+  },
+  "unplugin@3.6.0->3.7.0": {
+    "file": "unplugin-transform.ts",
+    "api": "UnpluginOptions.transform",
+    "kind": "property-type-changed"
+  },
+  "unplugin@3.7.0->3.8.0": {
+    "file": "unplugin-raw.ts",
+    "api": "./webpack/loaders/load#raw",
+    "kind": "variable-type-changed"
+  },
+  "@playwright/test@1.64.1->1.65.0": {
+    "file": "playwright-mode.ts",
+    "api": "./reporter#TestRun.mode",
+    "kind": "required-interface-method-added"
+  },
+  "vue@3.2.47->3.3.0": {
+    "file": "vue-context.ts",
+    "api": "App.runWithContext",
+    "kind": "required-interface-method-added"
+  },
+  "vue@3.4.38->3.5.0": {
+    "file": "vue-watch.ts",
+    "api": "WatchOptions.deep",
+    "kind": "property-type-changed"
+  },
+  "svelte@5.60.2->5.61.0": {
+    "file": "svelte-bind.ts",
+    "api": "Component",
+    "kind": "generic-constraint-changed"
+  },
+  "svelte@5.61.1->5.62.0": {
+    "file": "svelte-hydrate.ts",
+    "api": "hydrate.options",
+    "kind": "param-type-changed"
+  },
+  "@floating-ui/dom@1.7.6->1.8.0": {
+    "file": "floating-rects.ts",
+    "api": "VirtualElement.getClientRects",
+    "kind": "property-type-changed"
+  },
+  "chart.js@4.3.3->4.4.0": {
+    "file": "chart-clip.ts",
+    "api": "CoreScaleOptions.clip",
+    "kind": "required-property-added"
+  },
+  "remeda@2.59.0->2.60.0": {
+    "file": "remeda-add.ts",
+    "api": "addProp",
+    "kind": "return-type-changed"
+  },
+  "remeda@2.60.0->2.61.0": {
+    "file": "remeda-purry.ts",
+    "api": "purry.arity",
+    "kind": "param-type-changed"
+  },
+  "ts-essentials@10.1.1->10.2.0": {
+    "file": "essentials-merge.ts",
+    "api": "Merge",
+    "kind": "type-alias-changed"
+  },
+  "cheerio@1.0.0->1.1.0": {
+    "file": "cheerio-options.ts",
+    "api": "HTMLParser2Options",
+    "kind": "interface-heritage-changed"
+  },
+  "@types/react@19.2.18->19.3.0": {
+    "file": "react-submit.ts",
+    "api": "SubmitEvent.submitter",
+    "kind": "required-property-added"
+  },
+  "@types/estree@1.0.9->1.0.10": {
+    "file": "estree-body.ts",
+    "api": "Program.body",
+    "kind": "property-type-changed"
+  },
+  "@types/estree@1.0.10->1.0.11": {
+    "file": "estree-source.ts",
+    "api": "Program.sourceType",
+    "kind": "property-type-changed"
+  }
+}
