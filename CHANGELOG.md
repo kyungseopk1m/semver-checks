@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.18.0] - 2026-12-23
+
+### Upgrading
+
+- Add `class-heritage-changed` and `class-became-nominal` to exhaustive `ChangeKind` switches and mappings. They cover changes to a base class and the first non-public instance member.
+- Automatic npm comparisons can download up to 12 additional tarballs per side for pinned re-exports. A failed download or exceeding the limit stops the comparison with CLI exit 2. [Download policy](https://github.com/kyungseopk1m/semver-checks/blob/v0.18.0/SECURITY.md#automatic-npm-comparisons)
+- Saved snapshots can include optional `reexports` metadata. Regenerate both sides to use the new resolution evidence.
+
+### Detection and fixes
+
+- Detect missing published root declarations and follow constructor re-exports. Keep missing names from unresolved dependencies at review level, including merged namespace members and nested re-exports.
+- Detect changes that break parameter reads, overload selection, callbacks, guards, assertions and generic instantiations. Preserve the compiler checks when `noUnusedLocals` is enabled.
+- Report lost literal inference from relaxed function or constructor constraints for review. Avoid a false alarm when a bare generic base resolves on only one side.
+- Check inherited properties, index reads, removed optional keys, method receivers and exhaustive constant mappings. Treat compatible optional method and function property declarations as equivalent. Keep numeric version literal updates at review level.
+
+See [accuracy and limitations](https://github.com/kyungseopk1m/semver-checks/blob/v0.18.0/docs/accuracy.md) for the evaluation on 60 new release pairs and the 231 regression pairs.
+
 ## [0.17.2] - 2026-12-15
 
 ### Security
