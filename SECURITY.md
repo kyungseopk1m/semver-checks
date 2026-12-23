@@ -38,14 +38,22 @@ Send **kks0919@kakao.com**:
 - **Fix or mitigation**: target within 14 days, depending on complexity
 - You will be notified when the issue is resolved and may be credited in the release notes
 
-## Security Scope
+## Security scope
 
-semver-checks analyzes TypeScript declarations with ts-morph. It does not run the analyzed package, with one exception: dependency installs.
+Install dependencies only for projects you trust. The analyzer inspects declarations statically, but npm can run code from a project during installation. A project's `.npmrc` can affect the programs npm invokes. Some npm versions can run a Git dependency's `prepare` step even with `--ignore-scripts`.
 
-- **The CLI and the library API install a git ref's dependencies** in its temporary copy (`npm install --ignore-scripts`). That can run code from the ref. npm reads the ref's own `.npmrc`, which can name the program npm runs as `git` and re-enable git dependencies where npm disables them (npm 12). npm 10, which Node 20 and 22 bundle, also runs a git dependency's `prepare` script despite `--ignore-scripts` (npm 11.21 does not). Compare only refs you trust there. A GitHub Action that compares the base branch with the pull request's working tree installs only the base branch.
-- **The MCP server does not install a git ref** unless the call sets `installDeps: true`, since its caller may be a model handed a ref somebody else wrote. Without it the result carries a `warnings` entry.
-- **`--install-deps` / `installDeps`** installs on every side it names, including a local path and a published npm tarball, with the same caveat.
+| Source | Default behavior | When installation is requested |
+| --- | --- | --- |
+| Local path | Read the existing project | Can write to the project directory |
+| Git ref | Extract a temporary copy and install dependencies in the CLI, Action and library. MCP skips installation and returns a warning. | Install in the temporary copy |
+| npm spec | Download and unpack the tarball in a temporary directory | Comparisons can install in that copy. npm snapshots inspect the tarball alone. |
 
-Published npm tarballs and local paths are not installed by default.
+For comparisons, `--install-deps` or `installDeps: true` applies to both sources. The installer runs `npm install --ignore-scripts` when `node_modules` is missing. It may also install `@types/node` when absent. In the library, set `installRefDeps: false` and leave `installDeps` off to skip Git installs.
 
-The other security surface is input resolution (`src/resolve/`): `git archive` and `npm pack` with validated ref and spec inputs, and the extraction of their archives. If you find a way to bypass that validation, to run code without an install, or to read outside the extracted tree, please report it.
+### Automatic npm comparisons
+
+Without an explicit entry or full install, the resolver can fetch up to 12 extra tarballs per side with `npm pack --ignore-scripts`. It starts at the root declaration selected for NodeNext imports and follows direct external re-exports, including nested dependencies pinned to plain `x.y.z` versions. It skips version ranges, prereleases, ordinary imports and re-exports reached only through relative files.
+
+A failed fetch or a required thirteenth download stops the comparison. The CLI exits 2. A skipped dependency can leave names unresolved. See [how these findings are graded](docs/change-rules.md#unresolved-re-exports).
+
+Please report issues involving source validation, archive extraction or unexpected code execution through the private channels above.

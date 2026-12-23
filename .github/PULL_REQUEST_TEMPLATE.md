@@ -1,24 +1,11 @@
-## Summary
+## What changed
 
-<!-- Describe what this PR does and why -->
+<!-- Describe the previous behavior, the change and any compatibility impact. Link the issue if applicable. -->
 
-## Related Issue
+## Verification
 
-<!-- Link to the issue this addresses, e.g., Fixes #123 -->
+<!-- List checks run and any skipped. For a rule change, include the failing consumer, a compatible control and any changed gate decisions. -->
 
-## Type of Change
+## Documentation
 
-- [ ] Bug fix
-- [ ] New detection rule
-- [ ] New feature / CLI option
-- [ ] Refactoring (no functional change)
-- [ ] Documentation
-- [ ] Other (describe below)
-
-## Checklist
-
-- [ ] `npm test` passes
-- [ ] `npm run build && npm run check` passes
-- [ ] Tests added or updated for new functionality
-- [ ] `CHANGELOG.md` updated under `[Unreleased]`
-- [ ] `README.md` updated (if adding a new rule or CLI option)
+<!-- Link updated examples, reference pages or release notes when behavior changes. -->

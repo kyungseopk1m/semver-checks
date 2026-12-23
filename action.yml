@@ -10,39 +10,39 @@ inputs:
     description: "Old version: npm spec (for example, my-pkg@latest), git ref, or path."
     required: true
   new:
-    description: "New version: git ref or path. Defaults to the checked-out working tree."
+    description: "New version: npm spec, git ref or path. Defaults to the checked-out working tree."
     required: false
     default: '.'
   entry:
-    description: "Entry file (for example, src/index.ts). Auto-detected from package.json when omitted."
+    description: "One entry path or a comma-separated list. Omit for automatic detection."
     required: false
     default: ''
   old-as:
-    description: "Force old to be read as path, git, or npm. Needed when auto-detection would take it for the wrong kind, which is what a monorepo tag like pkg@1.2.3 looks like."
+    description: "Interpret old as path, git (or ref), or npm. Use git for tags such as pkg@1.2.3."
     required: false
     default: ''
   new-as:
-    description: "Force new to be read as path, git, or npm."
+    description: "Interpret new as path, git (or ref), or npm."
     required: false
     default: ''
   install-deps:
-    description: "Install dependencies on both sides before analysis, whatever their source kind. Needed for a local path; a git ref already installs on its own."
+    description: "Request dependency installation on both sides. Git refs install by default. This can modify local projects."
     required: false
     default: 'false'
   format:
-    description: "Output format: text, json, markdown, or github for inline PR annotations. Forced to markdown when comment is true."
+    description: "Output format: text, json, markdown, or github for workflow annotations. Forced to markdown when comment is true."
     required: false
     default: 'github'
   strict:
-    description: "Fail the step on a confident (proven) breaking change. Safe to gate CI on."
+    description: "Fail on proven MAJOR findings. A declared bump takes precedence."
     required: false
     default: 'false'
   strict-review:
-    description: "Fail the step on any breaking change, including review-only (heuristic) ones."
+    description: "Fail on any MAJOR. With a declared bump, fail on review or mismatch."
     required: false
     default: 'false'
   declared:
-    description: "Bump this release declares: major, minor, patch, none, or auto to read it from .changeset/*.md and then the package.json versions. Fails the step when the declaration understates a proven breaking change, and takes over from strict."
+    description: "Check major, minor, patch or none against proven breaks. Use auto to read changesets or package versions."
     required: false
     default: ''
   comment:
@@ -50,7 +50,7 @@ inputs:
     required: false
     default: 'false'
   token:
-    description: "Token used to post the comment. A composite action cannot read the secrets context, so this has to be passed in."
+    description: "Token for PR comments. Defaults to github.token and needs pull-requests: write to comment."
     required: false
     default: ${{ github.token }}
   version:

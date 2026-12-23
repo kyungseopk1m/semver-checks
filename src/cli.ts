@@ -30,7 +30,7 @@ const compareCommand = defineCommand({
     },
     new: {
       type: 'positional',
-      description: 'New version (git ref or path, defaults to current directory)',
+      description: 'New version (git ref, path or npm spec, defaults to current directory)',
       required: false,
     },
     entry: {
@@ -46,7 +46,7 @@ const compareCommand = defineCommand({
     },
     strict: {
       type: 'boolean',
-      description: 'Exit with code 1 if a confident (proven) breaking change is found. Safe to gate CI on.',
+      description: 'Exit 1 on a proven MAJOR. A declared bump takes precedence.',
       alias: 's',
       default: false,
     },
@@ -62,11 +62,11 @@ const compareCommand = defineCommand({
     // lookup falls through to the camelCase key, and both spellings work.
     'strict-review': {
       type: 'boolean',
-      description: 'Exit with code 1 if any breaking change is found, including review-only (heuristic) ones',
+      description: 'Exit 1 on any MAJOR. With --declared, exit 1 on review or mismatch.',
     },
     'install-deps': {
       type: 'boolean',
-      description: 'Install dependencies before analysis for local path inputs',
+      description: 'Request dependency installation on both sides. Git refs install by default.',
     },
     'old-as': {
       type: 'string',
