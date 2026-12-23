@@ -1,10 +1,12 @@
 import type { ApiSnapshot } from '../extract/api-snapshot.js';
-import type { SemverReport, SemverBump } from '../types.js';
+import type { ApiChange, SemverReport, SemverBump } from '../types.js';
 import { classifyChanges, resolveConfidence } from '../classify/classifier.js';
 
 export function diff(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): SemverReport {
-  const changes = classifyChanges(oldSnap, newSnap);
+  return reportFromChanges(classifyChanges(oldSnap, newSnap));
+}
 
+export function reportFromChanges(changes: ApiChange[]): SemverReport {
   const summary = { major: 0, minor: 0, patch: 0, majorProven: 0, majorReview: 0 };
   for (const c of changes) {
     // Proven is earned, not inherited: a rule either computed its own confidence

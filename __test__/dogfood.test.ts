@@ -2,49 +2,54 @@ import { describe, it, expect } from 'vitest';
 import { compare } from '../src/index.js';
 import { resolveSourceInput } from '../src/resolve/source-ref.js';
 
-// Run with SEMVER_CHECKS_NETWORK_TESTS=1 to dogfood real npm packages.
-// These tests download two published versions of a popular library through
-// `npm pack` and run the full extraction → diff pipeline on them. The goal is
-// to surface false positives / negatives that synthetic fixtures cannot — the
-// only invariant is `report.recommended` must be ≥ the library's
-// self-declared bump (never *less* conservative).
+// Exercise the full registry → extraction → diff path with pinned tarballs.
 const liveTest = process.env['SEMVER_CHECKS_NETWORK_TESTS'] ? describe : describe.skip;
 
-const BUMP_RANK: Record<string, number> = { patch: 0, minor: 1, major: 2 };
-
-function atLeast(actual: string, minimum: 'patch' | 'minor' | 'major'): boolean {
-  return (BUMP_RANK[actual] ?? -1) >= BUMP_RANK[minimum];
+function comparePublished(oldSpec: string, newSpec: string) {
+  return compare({
+    oldSource: resolveSourceInput(oldSpec, 'npm'),
+    newSource: resolveSourceInput(newSpec, 'npm'),
+  });
 }
 
 liveTest('dogfood: popular npm libraries', () => {
-  it('nanoid 5.0.9 self-compare reports no changes', async () => {
-    const report = await compare({
-      oldSource: resolveSourceInput('nanoid@5.0.9', 'npm'),
-      newSource: resolveSourceInput('nanoid@5.0.9', 'npm'),
-    });
+  // The root and non-secure declarations are identical in these two tarballs.
+  it.each(['5.0.9', '5.0.7'])('nanoid %s -> 5.0.9 reports no changes', async (version) => {
+    const report = await comparePublished(`nanoid@${version}`, 'nanoid@5.0.9');
     expect(report.recommended).toBe('patch');
-    expect(report.changes).toHaveLength(0);
+    expect(report.changes).toEqual([]);
+    expect(report.summary).toEqual({ major: 0, minor: 0, patch: 0, majorProven: 0, majorReview: 0 });
   }, 120_000);
 
-  it('nanoid 5.0.7 -> 5.0.9 stays at most minor (npm declares patch)', async () => {
+  it('also resolves the unchanged nanoid subpath when selected explicitly', async () => {
     const report = await compare({
       oldSource: resolveSourceInput('nanoid@5.0.7', 'npm'),
       newSource: resolveSourceInput('nanoid@5.0.9', 'npm'),
+      entry: 'non-secure/index.d.ts',
     });
-    // semver-checks may surface a stricter verdict than the library author's
-    // self-declared patch (false-positive major), so we accept anything from
-    // patch up to major; only an *invalid* recommendation would fail.
-    expect(['patch', 'minor', 'major']).toContain(report.recommended);
+    expect(report.recommended).toBe('patch');
+    expect(report.changes).toEqual([]);
   }, 120_000);
 
-  it('zod 3.22.0 -> 3.23.0 is at least minor (npm declares minor)', async () => {
-    const report = await compare({
-      oldSource: resolveSourceInput('zod@3.22.0', 'npm'),
-      newSource: resolveSourceInput('zod@3.23.0', 'npm'),
-    });
-    // zod's self-declared bump is minor; semver-checks must be ≥ minor.
-    // Falling to patch would mean a real breaking-or-additive change was
-    // silently classified as no-op — the dogfood case we care about.
-    expect(atLeast(report.recommended, 'minor')).toBe(true);
+  it('zod 3.22.0 -> 3.23.0 detects the new export and changed type guard', async () => {
+    const report = await comparePublished('zod@3.22.0', 'zod@3.23.0');
+    expect(report.recommended).toBe('major');
+    expect(report.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ symbolPath: 'datetimeRegex', kind: 'export-added', severity: 'minor' }),
+      expect.objectContaining({
+        symbolPath: 'isValid', kind: 'return-type-changed', severity: 'major',
+        confidence: 'heuristic', oldValue: 'arg0 is DIRTY<T> | OK<T>', newValue: 'arg0 is OK<T>',
+      }),
+    ]));
+    // Both extendShape<string, {}> and extendShape<{}, number> now fail TS2344.
+    const bounds = report.changes.filter(c => c.symbolPath === 'objectUtil.extendShape' &&
+      c.kind === 'generic-constraint-changed');
+    expect(bounds).toHaveLength(2);
+    for (const bound of bounds) {
+      expect(bound).toMatchObject({ oldValue: '(none)', newValue: 'object', severity: 'major', confidence: 'proven' });
+    }
+    // Regression baseline, not an assertion that every finding is a real break.
+    // Review the diff against both tarballs before updating these counts.
+    expect(report.summary).toEqual({ major: 80, minor: 23, patch: 0, majorProven: 14, majorReview: 66 });
   }, 180_000);
 });

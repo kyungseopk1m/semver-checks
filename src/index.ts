@@ -1,7 +1,10 @@
 import { extractAs } from './extract/extractor.js';
-import { diff } from './compare/differ.js';
+import { reportFromChanges } from './compare/differ.js';
+import { classifyChanges } from './classify/classifier.js';
+import { MISSING_DECLARATIONS } from './extract/entry-resolver.js';
 import { resolvePath } from './resolve/path-resolver.js';
 import { resolveGitRef, cleanupTmpDir } from './resolve/git-resolver.js';
+import { lostPublishedTypes, stageReexports } from './resolve/published-types.js';
 import { resolveNpmSpec } from './resolve/npm-resolver.js';
 import { ensureProjectDeps } from './resolve/dependency-installer.js';
 import { describeUnusableSnapshot, type ApiSnapshot } from './extract/api-snapshot.js';
@@ -83,16 +86,37 @@ export async function compare(options: CompareOptions): Promise<SemverReport> {
       await ensureProjectDeps(newPath);
     }
 
+    const publishedPair = entry === undefined && oldSource.type === 'npm' && newSource.type === 'npm' &&
+      oldSource.spec.slice(0, oldSource.spec.lastIndexOf('@')) === newSource.spec.slice(0, newSource.spec.lastIndexOf('@'));
+    if (!installDeps && entry === undefined) {
+      if (oldSource.type === 'npm') stageReexports(oldPath);
+      if (newSource.type === 'npm') stageReexports(newPath);
+    }
+
     // One side at a time: each extraction gets a worker with the whole heap
     // limit, so two at once could need twice the memory the process was given,
     // and a side that fails stops the run instead of leaving the other running.
     const oldSnap = await extractAs({ projectPath: oldPath, entry }, describeSource(oldSource));
-    const newSnap = await extractAs({ projectPath: newPath, entry }, describeSource(newSource));
-
     assertUsable(oldSnap, oldSource);
-    assertUsable(newSnap, newSource);
-
-    const report = diff(oldSnap, newSnap);
+    const newSnap = await extractAs({ projectPath: newPath, entry }, describeSource(newSource)).catch(error => {
+      // Only published releases of the same package can establish a lost
+      // declaration here. A local path may simply need its build step.
+      if (publishedPair &&
+          oldSnap.entrypoints['.'] && !describeUnusableSnapshot({ entrypoints: { '.': oldSnap.entrypoints['.'] } }) &&
+          error?.cause === MISSING_DECLARATIONS) return null;
+      throw error;
+    });
+    if (newSnap) assertUsable(newSnap, newSource);
+    const changes = newSnap ? classifyChanges(oldSnap, newSnap) : [];
+    if (!newSnap || (publishedPair && oldSnap.entrypoints['.'] && lostPublishedTypes(oldPath, newPath) &&
+        !changes.some(c => c.kind === 'entrypoint-removed' && c.symbolPath === '.'))) {
+      changes.push({
+        kind: 'entrypoint-removed', severity: 'major', confidence: 'proven', symbolPath: '.',
+        message: newSnap ? 'NodeNext imports of the package root now resolve to JavaScript without declarations'
+          : 'The package no longer ships the declaration files declared for its root entry point',
+      });
+    }
+    const report = reportFromChanges(changes);
 
     if (declared) {
       // Only a local path can be a package sitting inside a larger workspace,
