@@ -204,12 +204,12 @@
     "fp-ts@2.14.0->2.15.0": {
       "broken": false,
       "strict": false,
-      "review": false
+      "review": true
     },
     "fp-ts@2.15.0->2.16.0": {
       "broken": false,
       "strict": false,
-      "review": false
+      "review": true
     },
     "uuid@14.0.0->14.0.1": {
       "broken": false,

@@ -140,7 +140,7 @@ test('pin all three regression suites including the expanded labels and pair dec
     'holdout/decisions.json', 'targets.json', 'third/decisions.json'];
   const digest = createHash('sha256');
   for (const file of files) digest.update(fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n'));
-  assert.equal(digest.digest('hex'), '4a4141747c2c82339864466722282af22e358a251a4882df48e63bd6b531e5dc');
+  assert.equal(digest.digest('hex'), '1f6cbb984766bffc8fbb153f6f712cc255a254115992e960b814dd06eae9bb4b');
   const { set, lock } = suite('holdout');
   const decisions = frozenDecisions(set, lock);
   assert.equal(Object.values(decisions).filter(r => r.strict).length, 24);
