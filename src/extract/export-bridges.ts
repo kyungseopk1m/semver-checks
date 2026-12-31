@@ -33,9 +33,12 @@ function forwardedType(file: SourceFile, name: string): Node[] {
 }
 
 export function bridgeExports(file: SourceFile, exports: Map<string, Node[]>): void {
-  if (!exports.size) {
-    const symbol = assignedSymbol(file, false);
-    if (symbol) exports.set('default', symbol.getDeclarations());
+  if (!exports.has('default')) {
+    // Namespace members merged into an assigned function or class are already
+    // listed as named exports; the function or class itself is not.
+    const assigned = assignedSymbol(file, false)?.getDeclarations() ?? [];
+    const own = exports.size ? assigned.filter(d => !Node.isModuleDeclaration(d)) : assigned;
+    if (own.length) exports.set('default', own);
   }
   for (const [name, nodes] of exports) {
     if (!nodes.length) {

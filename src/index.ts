@@ -96,9 +96,9 @@ export async function compare(options: CompareOptions): Promise<SemverReport> {
     // One side at a time: each extraction gets a worker with the whole heap
     // limit, so two at once could need twice the memory the process was given,
     // and a side that fails stops the run instead of leaving the other running.
-    const oldSnap = await extractAs({ projectPath: oldPath, entry }, describeSource(oldSource));
+    const oldSnap = await extractAs({ projectPath: oldPath, entry, published: oldSource.type === 'npm' }, describeSource(oldSource));
     assertUsable(oldSnap, oldSource);
-    const newSnap = await extractAs({ projectPath: newPath, entry }, describeSource(newSource)).catch(error => {
+    const newSnap = await extractAs({ projectPath: newPath, entry, published: newSource.type === 'npm' }, describeSource(newSource)).catch(error => {
       // Only published releases of the same package can establish a lost
       // declaration here. A local path may simply need its build step.
       if (publishedPair &&

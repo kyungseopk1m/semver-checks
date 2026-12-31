@@ -218,6 +218,12 @@ export interface ApiClassSymbol {
   // Absent both for a snapshot predating the field and for a class that has none,
   // and the classifier tells those apart by comparing against `false`.
   hasIndexSignature?: boolean;
+  isAbstract?: boolean;
+  // Names a subclass has to implement, inherited ones included. Like the list
+  // below, absent for older snapshots and when a base did not resolve.
+  abstractMembers?: string[];
+  // Names visible to subclasses only, inherited ones included.
+  protectedMembers?: string[];
 }
 
 export interface ApiVariableSymbol {

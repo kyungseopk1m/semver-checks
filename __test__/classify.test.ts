@@ -2067,9 +2067,6 @@ describe('graded confidence', () => {
   });
 
   it.each([
-    // Only the first declaration of a merged name is read, so moving `type Config`
-    // above `const Config` reads as a kind change while the value is still there.
-    ['export-kind-changed-value-still-declared', 'Config'],
     // An instantiated namespace is a value under the same name.
     ['export-kind-changed-class-to-type-with-namespace', 'Client'],
   ])('keeps a kind change review-only while a value still shares the name (%s)', (fixture, symbol) => {
@@ -2077,6 +2074,10 @@ describe('graded confidence', () => {
     const change = report.changes.find((c) => c.kind === 'export-removed' && c.symbolPath === symbol);
     expect(change?.confidence).toBe('heuristic');
     expect(report.summary.majorProven).toBe(0);
+  });
+
+  it('reads a type and a value of one name in either order', () => {
+    expect(compareFixture('export-kind-changed-value-still-declared').changes).toEqual([]);
   });
 
   it.each([

@@ -7,7 +7,7 @@ import {
 import { compare } from './index.js';
 import { gateFails, parseDeclaredBump } from './declared.js';
 import { parseEntryArg } from './entry-arg.js';
-import { extract } from './extract/extractor.js';
+import { extractAs } from './extract/extractor.js';
 import { describeUnusableSnapshot } from './extract/api-snapshot.js';
 import { InvalidSourceInput, resolveSourceInput, type SourceInputKind } from './resolve/source-ref.js';
 import { resolvePath } from './resolve/path-resolver.js';
@@ -516,7 +516,7 @@ export function createMcpServer(): Server {
               }
             }
 
-            const snapshot = await extract({ projectPath, entry });
+            const snapshot = await extractAs({ projectPath, entry, published: source.type === 'npm' }, projectPath);
             // An empty surface is an extraction failure, not a package with no
             // API, and reporting it as a successful `{}` is the same wrong
             // answer `compare` and the CLI both refuse to give. Checked on what

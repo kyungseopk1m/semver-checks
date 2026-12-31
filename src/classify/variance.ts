@@ -2,6 +2,7 @@ import { Project, DiagnosticCategory, Node, SyntaxKind, type Diagnostic } from '
 import type { ApiSymbol, ApiTypeParameter } from '../extract/api-snapshot.js';
 import { renderScopeDeclarations } from './scope.js';
 import { computeLiteralSpans, isInsideLiteral, mentionsAny } from './literal-spans.js';
+import { findTypeLoss, type TypeLoss } from './type-losses.js';
 
 // Type variance analysis for semver classification.
 //
@@ -360,6 +361,7 @@ function isAssignable(
   newText: string,
   direction: 'oldToNew' | 'newToOld',
   typeParameters: ApiTypeParameter[] = [],
+  whenAssignable?: (from: Node, to: Node) => void,
 ): boolean | null {
   const project = getProject();
   const prefix = buildTypeParamPrefix(typeParameters);
@@ -394,6 +396,10 @@ function isAssignable(
           .filter((d) => d.getCategory() === DiagnosticCategory.Error);
 
         if (errors.length === 0) {
+          whenAssignable?.(
+            sourceFile.getVariableDeclarationOrThrow('__from'),
+            sourceFile.getVariableDeclarationOrThrow('__to'),
+          );
           return true;
         }
 
@@ -426,6 +432,8 @@ export interface TypeRelation {
   oldToNew: boolean;
   /** new value is assignable to old type (new type is narrower or equal). */
   newToOld: boolean;
+  /** what a consumer loses although the types are assignable (see type-losses.ts). */
+  loss?: TypeLoss;
 }
 
 /**
@@ -434,7 +442,7 @@ export interface TypeRelation {
  * signalling callers to fall back to the conservative classification.
  *
  * Interpretation:
- *   - both true  -> structurally equivalent (no-op)
+ *   - both true  -> structurally equivalent (no-op) unless `loss` is set
  *   - oldToNew only -> new type is wider  (parameter-safe widening)
  *   - newToOld only -> new type is narrower (return/read-safe narrowing)
  *   - both false -> unrelated change (breaking)
@@ -517,6 +525,8 @@ export interface VarianceContext {
    * empty array is equivalent to omitting the context.
    */
   typeParameters: ApiTypeParameter[];
+  /** The consumer supplies this type (a parameter) rather than reading it. */
+  input?: boolean;
 }
 
 // Which of a set of scope names a type text mentions. Matches inside a string or
@@ -610,12 +620,24 @@ function compare(
       : null;
   }
 
-  const oldToNew = isAssignable(oldText, newText, 'oldToNew', typeParameters);
+  let loss: TypeLoss | undefined;
+  const lookForLoss = (before: Node, after: Node): void => {
+    loss = findTypeLoss(
+      getProject().getTypeChecker().compilerObject,
+      before.getType().compilerType,
+      after.getType().compilerType,
+      after.compilerNode,
+      context?.input ?? false,
+      (name) => name === PROBE_ALIAS,
+    );
+  };
+  const oldToNew = isAssignable(oldText, newText, 'oldToNew', typeParameters, lookForLoss);
   if (oldToNew === null) {
     return null;
   }
 
-  const newToOld = isAssignable(oldText, newText, 'newToOld', typeParameters);
+  const newToOld = isAssignable(oldText, newText, 'newToOld', typeParameters,
+    oldToNew ? undefined : (from, to) => lookForLoss(to, from));
   if (newToOld === null) {
     return null;
   }
@@ -638,5 +660,5 @@ function compare(
     return null;
   }
 
-  return { oldToNew, newToOld };
+  return { oldToNew, newToOld, ...(loss && { loss }) };
 }

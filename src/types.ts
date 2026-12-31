@@ -24,6 +24,8 @@ export type ChangeKind =
   | 'property-type-changed'
   | 'enum-member-removed'
   | 'class-became-nominal'
+  | 'class-became-abstract'
+  | 'class-abstract-member-added'
   | 'class-method-removed'
   | 'class-property-removed'
   | 'generic-param-required'

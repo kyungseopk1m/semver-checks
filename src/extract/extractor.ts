@@ -8,6 +8,12 @@ export interface ExtractOptions {
   entry?: string | string[];
 }
 
+/** @internal */
+export interface ExtractRequest extends ExtractOptions {
+  // An unpacked npm tarball, read from its declarations even when it ships source.
+  published?: boolean;
+}
+
 // Extraction runs in a worker thread because a package whose types exhaust the
 // V8 heap would otherwise abort the whole process (exit 134), skipping every
 // `finally` that removes temp dirs and breaking the 0/1/2 exit contract. A worker
@@ -17,12 +23,12 @@ export async function extract(options: ExtractOptions): Promise<ApiSnapshot> {
 }
 
 /** @internal `extract()` with the name the user knows the source by (`type-fest@4.0.0`, not its temp dir) for errors. */
-export async function extractAs(options: ExtractOptions, label: string): Promise<ApiSnapshot> {
+export async function extractAs(options: ExtractRequest, label: string): Promise<ApiSnapshot> {
   if (!extractWorkerPath) {
     const { extractFromPath } = await import('./ts-morph-backend.js');
-    return extractFromPath(options.projectPath, options.entry);
+    return extractFromPath(options.projectPath, options.entry, options.published);
   }
-  return runWorker<ApiSnapshot>(extractWorkerPath, { projectPath: options.projectPath, entry: options.entry }, label);
+  return runWorker<ApiSnapshot>(extractWorkerPath, { projectPath: options.projectPath, entry: options.entry, published: options.published }, label);
 }
 
 // The same heap the main thread was given, so isolation never lowers the

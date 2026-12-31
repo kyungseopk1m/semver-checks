@@ -28,6 +28,9 @@ import { UNPRINTABLE_SUFFIX } from '../extract/unprintable.js';
 // assignability, which is structurally confident.
 function typeChangeConfidence(relation: TypeRelation | null, position: 'param' | 'return' | 'invariant'): Confidence {
   if (relation === null) return 'heuristic';
+  if (relation.loss && (relation.oldToNew && relation.newToOld || position !== 'invariant')) {
+    return relation.loss.proven || (position === 'param' ? !relation.oldToNew : !relation.newToOld) ? 'proven' : 'heuristic';
+  }
   if (!relation.oldToNew && !relation.newToOld) return 'proven';
   return position === 'invariant' ? 'heuristic' : 'proven';
 }
@@ -67,6 +70,15 @@ function gradedConfidence(confidence: Confidence): { confidence: Confidence } {
   return { confidence };
 }
 
+// Both directions hold and no consumer loses a key, a write or an argument type.
+function isEquivalent(relation: TypeRelation | null): boolean {
+  return relation !== null && relation.oldToNew && relation.newToOld && !relation.loss;
+}
+
+function lossNote(relation: TypeRelation | null): string {
+  return relation?.loss ? ` (${relation.loss.reason})` : '';
+}
+
 interface InvariantCompare {
   equivalent: boolean;
   // Confidence of the *change* when not equivalent (meaningless when equivalent).
@@ -75,6 +87,8 @@ interface InvariantCompare {
   // it reads 'heuristic' both for a probe that bailed and for one that resolved a
   // one-directional relation, and those are opposite epistemic states.
   resolved: boolean;
+  // What the consumer loses, ready to append to a message.
+  note?: string;
 }
 
 // An optional property's declared type already admits `undefined`, so whether the
@@ -113,8 +127,15 @@ function invariantTextCompare(
       (side === 'read' ? addsNull(oldText, newText) : addsNull(newText, oldText))) {
     return { equivalent: false, confidence: 'proven', resolved: false };
   }
-  const equivalent = relation !== null && relation.oldToNew && relation.newToOld;
-  return { equivalent, confidence: typeChangeConfidence(relation, 'invariant'), resolved: relation !== null };
+  if (relation?.oldToNew && relation.newToOld && relation.loss) {
+    return { equivalent: false, confidence: relation.loss.proven ? 'proven' : 'heuristic', resolved: false, note: lossNote(relation) };
+  }
+  return {
+    equivalent: isEquivalent(relation),
+    confidence: typeChangeConfidence(relation, 'invariant'),
+    resolved: relation !== null,
+    note: lossNote(relation),
+  };
 }
 
 // A property's read and write types are compared separately; the property is a
@@ -139,11 +160,65 @@ function maybeWrapper(subChanges: ApiChange[]): { confidence: Confidence } | Rec
   return { confidence: majors.some((c) => resolveConfidence(c) === 'proven') ? 'proven' : 'heuristic' };
 }
 
+// The extractor hands out one object per declaration, so `export * as z` next to
+// `export *`, or two subpaths served by one file, hold the same objects twice. What
+// the entry points themselves export is what a namespace alias need not repeat.
+let directPairs = new Map<ApiSymbol | undefined, Set<ApiSymbol | undefined>>();
+// Findings already reported for a declaration, by the pair of objects compared.
+// Every entry point is still compared: one that exports more of the package can
+// prove what a narrower one could only flag.
+let reportedFor = new WeakMap<ApiSymbol, WeakMap<ApiSymbol, Set<string>>>();
+
+function dropReported(before: ApiSymbol, after: ApiSymbol, symbolPath: string, changes: ApiChange[]): ApiChange[] {
+  const byNew = reportedFor.get(before) ?? new WeakMap<ApiSymbol, Set<string>>();
+  reportedFor.set(before, byNew);
+  const known = byNew.get(after) ?? new Set<string>();
+  const key = (c: ApiChange) => [c.kind, c.severity, c.confidence, c.symbolPath.slice(symbolPath.length)].join('|');
+  const fresh = changes.filter((c) => !known.has(key(c)));
+  byNew.set(after, new Set([...known, ...changes.map(key)]));
+  return fresh;
+}
+
+// A name exported as both a type and a value is listed as `Foo` and `typeof Foo`. When
+// the other side has one of the two, compare it with its own half. A class or an enum
+// is both at once, so there the value half has nothing of its own to compare with.
+function alignTypeAndValue(
+  before: Record<string, ApiSymbol>,
+  after: Record<string, ApiSymbol>,
+): [Record<string, ApiSymbol>, Record<string, ApiSymbol>] {
+  const align = (split: Record<string, ApiSymbol>, other: Record<string, ApiSymbol>): void => {
+    for (const key of Object.keys(split)) {
+      if (!key.startsWith('typeof ') || other[key]) continue;
+      const name = key.slice('typeof '.length);
+      const kind = other[name]?.kind;
+      if (kind === 'class' || kind === 'enum') delete split[key];
+      if (kind !== 'variable' && kind !== 'function') continue;
+      other[key] = other[name];
+      delete other[name];
+    }
+  };
+  const [oldSide, newSide] = [{ ...before }, { ...after }];
+  align(oldSide, newSide);
+  align(newSide, oldSide);
+  return [oldSide, newSide];
+}
+
 export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): ApiChange[] {
   const changes: ApiChange[] = [];
 
   const oldEntries = oldSnap.entrypoints;
   const newEntries = newSnap.entrypoints;
+
+  directPairs = new Map();
+  reportedFor = new WeakMap();
+  for (const subpath of Object.keys(oldEntries)) {
+    if (!newEntries[subpath]) continue;
+    for (const name of new Set([...Object.keys(oldEntries[subpath]), ...Object.keys(newEntries[subpath])])) {
+      const before = oldEntries[subpath][name];
+      if (!directPairs.has(before)) directPairs.set(before, new Set());
+      directPairs.get(before)!.add(newEntries[subpath][name]);
+    }
+  }
 
   // Removed entrypoints: dropping a published subpath breaks any consumer that
   // imports from it.
@@ -175,9 +250,14 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
   // (e.g. './utils#foo') so reports stay unambiguous across entry points. `#`
   // is chosen over `:` because GitHub Actions `::error::` property escaping
   // turns `:` into `%3A`, which would surface as `./utils%3Afoo` in annotations.
-  for (const subpath of Object.keys(oldEntries)) {
+  // One file served under two subpaths is compared once, under the root when it is one.
+  const comparedFiles = new Map<object, Set<object>>();
+  for (const subpath of Object.keys(oldEntries).sort((a, b) => Number(b === '.') - Number(a === '.'))) {
     const newSymbols = newEntries[subpath];
     if (!newSymbols) continue;
+    const compared = comparedFiles.get(oldEntries[subpath]) ?? new Set();
+    if (compared.has(newSymbols)) continue;
+    comparedFiles.set(oldEntries[subpath], compared.add(newSymbols));
     const prefix = subpath === '.' ? '' : `${subpath}#`;
     // The variance probe resolves type texts in a program of its own, which knows
     // nothing about the package unless it is told. Install this entry point's own
@@ -193,7 +273,7 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
       const missing = newSnap.reexports?.[subpath]?.missing;
       changes.push(...classifySymbolMap(oldEntries[subpath], newSymbols, prefix, name => {
         // Merged namespace members are flattened to Foo.bar in the snapshot.
-        const root = origins && Object.hasOwn(origins, name) ? name : name.split('.')[0];
+        const root = origins && Object.hasOwn(origins, name) ? name : name.replace(/^typeof /, '').split('.')[0];
         const chain = origins?.[root];
         if (!Array.isArray(chain)) return;
         return missing?.find(m => chain.includes(m.pkg) && (!m.names || m.names.includes(root)))?.pkg;
@@ -206,15 +286,26 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
   return changes;
 }
 
+function withoutDirectPairs(
+  before: Record<string, ApiSymbol>,
+  after: Record<string, ApiSymbol>,
+): [Record<string, ApiSymbol>, Record<string, ApiSymbol>] {
+  const repeated = (name: string): boolean => !!directPairs.get(before[name])?.has(after[name]);
+  const keep = (symbols: Record<string, ApiSymbol>) =>
+    Object.fromEntries(Object.entries(symbols).filter(([name]) => !repeated(name)));
+  return [keep(before), keep(after)];
+}
+
 // Compares two maps of exported symbols. `prefix` namespaces the symbol paths so
 // the same logic can be reused for namespace bodies (prefix `Foo.`) recursively.
 function classifySymbolMap(
-  oldSymbols: Record<string, ApiSymbol>,
-  newSymbols: Record<string, ApiSymbol>,
+  before: Record<string, ApiSymbol>,
+  after: Record<string, ApiSymbol>,
   prefix: string,
   unresolvedOrigin?: (name: string) => string | undefined,
 ): ApiChange[] {
   const changes: ApiChange[] = [];
+  const [oldSymbols, newSymbols] = alignTypeAndValue(before, after);
 
   // Removed exports
   for (const name of Object.keys(oldSymbols)) {
@@ -253,7 +344,7 @@ function classifySymbolMap(
     if (!newSym) continue;
 
     changes.push(
-      ...classifySymbolChanges(prefix + name, oldSym, newSym, {
+      ...dropReported(oldSym, newSym, prefix + name, classifySymbolChanges(prefix + name, oldSym, newSym, {
         old: (baseName) => {
           const sym = oldSymbols[baseName];
           return sym?.kind === 'interface' || sym?.kind === 'class' ? sym : undefined;
@@ -262,7 +353,7 @@ function classifySymbolMap(
           const sym = newSymbols[baseName];
           return sym?.kind === 'interface' || sym?.kind === 'class' ? sym : undefined;
         },
-      }),
+      })),
     );
   }
 
@@ -478,8 +569,7 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       return classifyVariableChanges(name, oldSym as ApiVariableSymbol, newSym as ApiVariableSymbol);
     case 'namespace':
       return classifySymbolMap(
-        (oldSym as ApiNamespaceSymbol).symbols,
-        (newSym as ApiNamespaceSymbol).symbols,
+        ...withoutDirectPairs((oldSym as ApiNamespaceSymbol).symbols, (newSym as ApiNamespaceSymbol).symbols),
         `${name}.`,
       );
     default:
@@ -507,7 +597,7 @@ function defaultsAreEquivalent(
 ): boolean {
   if (oldDefault === newDefault) return true;
   const relation = compareTypeText(oldDefault, newDefault, { typeParameters });
-  return relation !== null && relation.oldToNew && relation.newToOld;
+  return isEquivalent(relation);
 }
 
 // `genericContext` records where the type parameters live. In a *callable*
@@ -805,11 +895,10 @@ function compareFunctionSignature(
       const relation = compareTypeText(
         probeText(oldP.type.text),
         probeText(renameTypeText(newP.type.text, tpRename)),
-        { typeParameters: oldContextTPs },
+        { typeParameters: oldContextTPs, input: true },
       );
-      const equivalent = relation !== null && relation.oldToNew && relation.newToOld;
-      if (!equivalent) {
-        if (relation !== null && relation.oldToNew) {
+      if (!isEquivalent(relation)) {
+        if (relation !== null && relation.oldToNew && !relation.loss) {
           changes.push({
             kind: 'param-type-widened',
             severity: 'minor',
@@ -823,7 +912,7 @@ function compareFunctionSignature(
             kind: 'param-type-changed',
             severity: 'major',
             symbolPath: `${symbolPath}.${oldP.name}`,
-            message: `Parameter '${oldP.name}' type changed in '${symbolPath}'`,
+            message: `Parameter '${oldP.name}' type changed in '${symbolPath}'${lossNote(relation)}`,
             oldValue: oldP.type.text,
             newValue: newP.type.text,
             ...gradedConfidence(!relation && shorterCallback(oldP.type.text, newP.type.text)
@@ -887,9 +976,8 @@ function compareFunctionSignature(
       renameTypeText(newSig.returnType.text, tpRename),
       { typeParameters: oldContextTPs },
     );
-    const equivalent = relation !== null && relation.oldToNew && relation.newToOld;
-    if (!equivalent) {
-      if (relation !== null && relation.newToOld) {
+    if (!isEquivalent(relation)) {
+      if (relation !== null && relation.newToOld && !relation.loss) {
         changes.push({
           kind: 'return-type-narrowed',
           severity: 'minor',
@@ -903,7 +991,7 @@ function compareFunctionSignature(
           kind: 'return-type-changed',
           severity: 'major',
           symbolPath,
-          message: `Return type of '${symbolPath}' changed`,
+          message: `Return type of '${symbolPath}' changed${lossNote(relation)}`,
           oldValue: oldSig.returnType.text,
           newValue: newSig.returnType.text,
           ...gradedConfidence(typeChangeConfidence(relation, 'return')),
@@ -1133,7 +1221,7 @@ function classifyInterfaceChanges(
         kind: 'property-type-changed',
         severity: 'major',
         symbolPath: `${name}.${propName}`,
-        message: `Property '${propName}' type changed in interface '${name}'`,
+        message: `Property '${propName}' type changed in interface '${name}'${read.note || write.note || ''}`,
         oldValue: describe(oldProp),
         newValue: describe(newProp),
         ...gradedConfidence(!oldProp.writeType && !newProp.writeType &&
@@ -1643,7 +1731,7 @@ function classifySingleClassPropertyChange(
       kind: 'class-property-type-changed',
       severity: 'major',
       symbolPath,
-      message: `Property '${oldProp.name}' type changed in class '${className}'`,
+      message: `Property '${oldProp.name}' type changed in class '${className}'${read.note || write.note || ''}`,
       oldValue: describe(oldProp),
       newValue: describe(newProp),
       ...gradedConfidence(!oldProp.writeType && !newProp.writeType &&
@@ -1949,6 +2037,41 @@ function classifyClassChanges(
       confidence: oldCls.heritage?.length ? 'heuristic' : 'proven',
     });
   }
+  // `new C()` was open to every consumer, so an abstract class ends all of them.
+  const constructible = oldCls.valueExport && !oldCls.constructorUnknown &&
+    (oldCls.constructorVisibility ?? 'public') === 'public';
+  if (oldCls.isAbstract === false && newCls.isAbstract) {
+    changes.push({
+      kind: 'class-became-abstract', severity: 'major', symbolPath: name,
+      message: `Class '${name}' became abstract and can no longer be constructed`,
+      confidence: constructible ? 'proven' : 'heuristic',
+    });
+  }
+  const extendable = oldCls.valueExport && oldCls.constructorVisibility !== 'private';
+  const obligations = new Set(oldCls.abstractMembers);
+  for (const member of oldCls.abstractMembers ? newCls.abstractMembers ?? [] : []) {
+    if (obligations.has(member)) continue;
+    changes.push({
+      kind: 'class-abstract-member-added', severity: 'major', symbolPath: `${name}.${member}`,
+      message: `Subclasses of '${name}' must now implement abstract member '${member}'`,
+      confidence: extendable ? 'proven' : 'heuristic',
+    });
+  }
+  if (newCls.protectedMembers) {
+    const available = new Set([
+      ...newCls.protectedMembers, ...(newCls.inheritedMembers ?? []),
+      ...newCls.properties.map((p) => p.name), ...newCls.methods.map((m) => m.name),
+    ]);
+    for (const member of oldCls.protectedMembers ?? []) {
+      if (available.has(member)) continue;
+      changes.push({
+        kind: 'class-property-removed', severity: 'major', symbolPath: `${name}.${member}`,
+        message: `Protected member '${member}' is no longer available to subclasses of '${name}'`,
+        // Many packages do not count protected members as public API.
+        confidence: 'heuristic',
+      });
+    }
+  }
   // Container generic scope shared by constructor / methods / properties, and
   // the matching alpha-rename so a class-level rename (`class Bag<T>` vs
   // `class Bag<S>`) collapses to a no-op for every nested member that
@@ -2142,15 +2265,14 @@ function classifyTypeAliasChanges(name: string, oldTA: ApiTypeAliasSymbol, newTA
     );
     const previous = oldTA.unionPrimitives;
     const addedPrimitive = previous && newTA.unionPrimitives?.find(primitive => !previous.includes(primitive));
-    const equivalent = relation !== null && relation.oldToNew && relation.newToOld;
-    if (!equivalent || addedPrimitive) {
+    if (!isEquivalent(relation) || addedPrimitive) {
       changes.push({
         kind: 'type-alias-changed',
         severity: 'major',
         symbolPath: name,
         message: addedPrimitive
           ? `Type alias '${name}' now accepts ${addedPrimitive}`
-          : `Type alias '${name}' changed`,
+          : `Type alias '${name}' changed${lossNote(relation)}`,
         oldValue: oldTA.type.text,
         newValue: newTA.type.text,
         // A non-object alias text difference. An alias sits in an invariant
@@ -2158,7 +2280,8 @@ function classifyTypeAliasChanges(name: string, oldTA: ApiTypeAliasSymbol, newTA
         // a widening breaks whoever reads the alias back into the old type, a
         // narrowing breaks whoever writes it. Only an unresolved probe stays
         // review-only, since a bail proves nothing either way.
-        ...gradedConfidence(relation === null && !addedPrimitive ? 'heuristic' : 'proven'),
+        ...gradedConfidence(addedPrimitive || (relation && !(relation.oldToNew && relation.newToOld && !relation.loss?.proven))
+          ? 'proven' : 'heuristic'),
       });
     }
   }
@@ -2197,15 +2320,14 @@ function classifyVariableChanges(name: string, oldVar: ApiVariableSymbol, newVar
   // rewrite (e.g. `readonly T[]` vs `ReadonlyArray<T>`) is a true no-op; every
   // other change — including apparent narrowing — stays conservatively major.
   const relation = compareTypeText(oldVar.type.text, newVar.type.text);
-  const equivalent = relation !== null && relation.oldToNew && relation.newToOld;
-  if (equivalent) {
+  if (isEquivalent(relation)) {
     return [];
   }
   return [{
     kind: 'variable-type-changed',
     severity: 'major',
     symbolPath: name,
-    message: `Variable '${name}' type changed`,
+    message: `Variable '${name}' type changed${lossNote(relation)}`,
     oldValue: oldVar.type.text,
     newValue: newVar.type.text,
     // A new enum-like key breaks Record<keyof typeof value, ...> even

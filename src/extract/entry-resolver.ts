@@ -58,6 +58,12 @@ function declToSrc(typesPath: string): string {
     .replace(/\.d\.cts$/, '.cts');
 }
 
+// A tarball's project loads declarations only, so one that ships nothing but source
+// has it added here, on demand.
+function findFile(project: Project, file: string, published: boolean): SourceFile | undefined {
+  return project.getSourceFile(file) ?? (published ? project.addSourceFileAtPathIfExists(file) : undefined);
+}
+
 // First candidate that resolves to a working-tree source file (dist mapped to src).
 // Preferred over the declared .d.ts so a stale/unbuilt dist never masks source
 // changes (see the resolveEntries fallback ordering).
@@ -65,9 +71,10 @@ function resolveMappedSource(
   project: Project,
   projectPath: string,
   candidates: string[],
+  published: boolean,
 ): SourceFile | undefined {
   for (const tp of candidates) {
-    const f = project.getSourceFile(path.join(projectPath, declToSrc(tp)));
+    const f = findFile(project, path.join(projectPath, declToSrc(tp)), published);
     if (f) return f;
   }
   return undefined;
@@ -79,9 +86,10 @@ function resolveRawDecl(
   project: Project,
   projectPath: string,
   candidates: string[],
+  published: boolean,
 ): SourceFile | undefined {
   for (const tp of candidates) {
-    const f = project.getSourceFile(path.join(projectPath, tp));
+    const f = findFile(project, path.join(projectPath, tp), published);
     if (f) return f;
   }
   return undefined;
@@ -172,6 +180,7 @@ export function resolveEntries(
   project: Project,
   projectPath: string,
   entry?: string | string[],
+  published = false,
 ): Record<string, SourceFile> {
   // Explicit entry/entries take precedence. A single string maps to the root '.';
   // a list is keyed by each relative file path so distinct entries stay separate.
@@ -179,7 +188,7 @@ export function resolveEntries(
     const entries = Array.isArray(entry) ? entry : [entry];
     const result: Record<string, SourceFile> = {};
     for (const e of entries) {
-      const file = project.getSourceFile(path.join(projectPath, e));
+      const file = findFile(project, path.join(projectPath, e), published);
       if (!file) throw new Error(`Entry file not found: ${e}`);
       result[entries.length === 1 ? '.' : e] = file;
     }
@@ -191,11 +200,16 @@ export function resolveEntries(
   let explicitRoot = false;
   // A working tree is analyzed from its source, so extension substitution is only
   // offered to a published tarball. Same test the root fallback below uses, so the
-  // two cannot disagree about which kind of tree this is.
-  const hasWorkingTreeSource = Boolean(
+  // two cannot disagree about which kind of tree this is. A tarball that ships its
+  // `src/` next to `dist/` (openai, @trpc/server) is still a tarball: consumers get
+  // the declarations its `exports` map names, never the source.
+  const hasWorkingTreeSource = !published && Boolean(
     project.getSourceFile(path.join(projectPath, 'src', 'index.ts')) ??
       project.getSourceFile(path.join(projectPath, 'index.ts')),
   );
+  const resolvers = published ? [resolveRawDecl, resolveMappedSource] : [resolveMappedSource, resolveRawDecl];
+  const resolveDeclared = (candidates: string[]): SourceFile | undefined =>
+    resolvers[0](project, projectPath, candidates, published) ?? resolvers[1](project, projectPath, candidates, published);
   // True when `exports` is a subpath map that deliberately omits a `.` root entry.
   // Such a package has no public root surface, so the conventional-root fallback
   // below must NOT fabricate one from a stray root index.d.ts.
@@ -222,11 +236,7 @@ export function resolveEntries(
         }
         // Declared paths are exhausted before a substituted one is considered, so a
         // subpath that says where its types are is resolved exactly as it was.
-        const file =
-          resolveMappedSource(project, projectPath, declared) ??
-          resolveRawDecl(project, projectPath, declared) ??
-          resolveMappedSource(project, projectPath, substituted) ??
-          resolveRawDecl(project, projectPath, substituted);
+        const file = resolveDeclared(declared) ?? resolveDeclared(substituted);
         if (file) result[subpath] = file;
         else skipped.push(subpath);
       }
@@ -280,7 +290,10 @@ export function resolveEntries(
     explicitRoot = gathered.length > 0;
 
     // Source layout (working tree): map the declared path back to its source.
-    const fromSource = resolveMappedSource(project, projectPath, rootCandidates);
+    // A published package answers with the declared path itself.
+    const fromSource = published
+      ? resolveDeclared(rootCandidates)
+      : resolveMappedSource(project, projectPath, rootCandidates, published);
     if (fromSource) return { '.': fromSource };
   } catch {}
 
@@ -290,16 +303,19 @@ export function resolveEntries(
   // is a subpath map without a `.` root — that package has no public root entry, so
   // an internal `src/index.ts` must not be fabricated into one (it would invent a
   // non-exported surface, and across versions a spurious entrypoint-added/removed).
-  const fallback = exportsSubpathsWithoutRoot
-    ? undefined
-    : project.getSourceFile(path.join(projectPath, 'src', 'index.ts')) ??
-      project.getSourceFile(path.join(projectPath, 'index.ts'));
-  if (fallback) return { '.': fallback };
+  const conventional = (...files: string[]): SourceFile | undefined => {
+    if (exportsSubpathsWithoutRoot) return undefined;
+    for (const f of files) {
+      const found = findFile(project, path.join(projectPath, f), published);
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const source = () => conventional('src/index.ts', 'index.ts');
 
-  // Last resort: the declared types entry itself. Published npm tarballs ship
-  // their declarations but no .ts source, so this is their entry point.
-  const fromDecl = resolveRawDecl(project, projectPath, rootCandidates);
-  if (fromDecl) return { '.': fromDecl };
+  // The declared types entry itself. Published npm tarballs ship their
+  // declarations, so for them this comes before any source.
+  const declared = () => resolveRawDecl(project, projectPath, rootCandidates, published);
 
   // Conventional root declaration. Packages with no `exports`/`types` fields (older
   // single-file libs like chalk 4.x's `{ "main": "source" }`, or a bare-string
@@ -307,12 +323,12 @@ export function resolveEntries(
   // synthesized tsconfig already loaded it, so a direct lookup resolves it.
   // Skipped when `exports` is a subpath map without a `.` root: that package has no
   // public root entry, so a root index.d.ts is an internal file, not the surface.
-  const fromConventionalDecl = exportsSubpathsWithoutRoot
-    ? undefined
-    : project.getSourceFile(path.join(projectPath, 'index.d.ts')) ??
-      project.getSourceFile(path.join(projectPath, 'index.d.mts')) ??
-      project.getSourceFile(path.join(projectPath, 'index.d.cts'));
-  if (fromConventionalDecl) return { '.': fromConventionalDecl };
+  const conventionalDecl = () => conventional('index.d.ts', 'index.d.mts', 'index.d.cts');
+
+  for (const find of published ? [declared, conventionalDecl, source] : [source, declared, conventionalDecl]) {
+    const file = find();
+    if (file) return { '.': file };
+  }
 
   // Subpath-only `exports` deliberately skipped the root source/declaration
   // fallbacks above, so listing them as "looked for" would misreport what happened.

@@ -184,7 +184,11 @@ const snapshotCommand = defineCommand({
       }
 
       const label = args.npm ?? args.ref ?? args.path ?? '.';
-      const snapshot = await extractAs({ projectPath, entry: parseEntryArg(args.entry as string | string[] | undefined) }, label);
+      const snapshot = await extractAs({
+        projectPath,
+        entry: parseEntryArg(args.entry as string | string[] | undefined),
+        published: !!args.npm,
+      }, label);
       // Printing `{"entrypoints":{".":{}}}` and exiting 0 reads as "this package
       // has no public API" when it actually means the extraction found nothing.
       // Same contract as `compare`: a non-answer exits 2.

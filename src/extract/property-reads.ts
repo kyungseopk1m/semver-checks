@@ -9,7 +9,8 @@ export function probePropertyReads(project: Project, files: Record<string, Sourc
     const declarations = file.getExportedDeclarations();
     for (const [name, symbol] of Object.entries(snapshot.entrypoints[key])) {
       if (symbol.kind !== 'interface' && symbol.kind !== 'variable') continue;
-      const node = declarations.get(name)?.[0]?.compilerNode;
+      const node = declarations.get(name.replace(/^typeof /, ''))?.map(d => d.compilerNode)
+        .find(symbol.kind === 'interface' ? ts.isInterfaceDeclaration : ts.isVariableDeclaration);
       if (!node) continue;
       if (symbol.kind === 'interface' && ts.isInterfaceDeclaration(node)) {
         readFields(checker, node, symbol);

@@ -48,9 +48,9 @@ export function resolveNpmSpec(spec: string): NpmResolution {
 
     const pkgDir = locatePackageRoot(tmpDir, spec);
 
-    // Published packages frequently ship without a tsconfig.json. Synthesize a
-    // permissive one so the ts-morph extractor can load the bundled .d.ts files.
-    ensureTsconfig(pkgDir);
+    // A tsconfig.json in the tarball describes how the package was built, often
+    // `include: ["src"]`. Write one that loads the bundled .d.ts files instead.
+    writeTsconfig(pkgDir);
 
     return { projectPath: pkgDir, tmpDir };
   } catch (err: any) {
@@ -111,11 +111,9 @@ function parsePackFilename(stdout: string, tmpDir: string): string {
   throw new Error('could not determine packed tarball filename');
 }
 
-function ensureTsconfig(pkgDir: string): void {
-  const tsconfigPath = path.join(pkgDir, 'tsconfig.json');
-  if (fs.existsSync(tsconfigPath)) return;
+function writeTsconfig(pkgDir: string): void {
   fs.writeFileSync(
-    tsconfigPath,
+    path.join(pkgDir, 'tsconfig.json'),
     JSON.stringify({
       compilerOptions: {
         target: 'ES2020',
@@ -125,7 +123,7 @@ function ensureTsconfig(pkgDir: string): void {
         skipLibCheck: true,
         declaration: true,
       },
-      include: ['**/*.ts', '**/*.d.ts', '**/*.d.mts', '**/*.d.cts'],
+      include: ['**/*.d.ts', '**/*.d.mts', '**/*.d.cts'],
     }),
   );
 }

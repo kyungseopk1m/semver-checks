@@ -14,7 +14,8 @@ export function probeConstraints(
   for (const [key, file] of Object.entries(files)) {
     const relative = path.relative(root, file.getFilePath()).split(path.sep).join('/');
     const spec = JSON.stringify('./' + relative.replace(/(?:\.d)?\.([cm]?)tsx?$/, '.$1js'));
-    for (const [name, symbol] of Object.entries(snapshot.entrypoints[key])) {
+    for (const [listed, symbol] of Object.entries(snapshot.entrypoints[key])) {
+      const name = listed.replace(/^typeof /, '');
       if (symbol.kind !== 'function' || !/^[A-Za-z_$][\w$]*$/.test(name)) continue;
       const candidates = symbol.signatures.filter(({ typeParameters: t }) =>
         t.length >= 2 && t.slice(2).every(p => p.hasDefault));
