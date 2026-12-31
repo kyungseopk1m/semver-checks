@@ -248,9 +248,15 @@ export interface ApiVariableSymbol {
   // A property that a callable constant gets from a dependency's types, listed by name
   // only: a comparison can find the dependency installed on one side only.
   external?: true;
+  // The declared type names something that did not resolve, so its members are unknown.
+  unresolved?: true;
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }
+
+// Paths join names with a dot and mark the value half of a name with `typeof `, so a
+// string name that holds either character is quoted, like a quoted member.
+export const pathSegment = (name: string): string => (/[. ]/.test(name) ? JSON.stringify(name) : name);
 
 export interface ApiNamespaceSymbol {
   kind: 'namespace';

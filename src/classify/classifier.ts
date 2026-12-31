@@ -175,6 +175,7 @@ let reportedFor = new WeakMap<ApiSymbol, WeakMap<ApiSymbol, Set<string>>>();
 let loopListings = new WeakMap<ApiSymbol, Record<string, ApiSymbol>>();
 let comparedNamespaces = new WeakMap<object, WeakSet<object>>();
 let queuedRepeats: Array<() => ApiChange[]> = [];
+let missingReexports: Array<{ pkg: string; names?: string[] }> = [];
 
 function linkLoops(entry: Record<string, ApiSymbol>): void {
   const find = (at: string[]): Record<string, ApiSymbol> | undefined => {
@@ -319,13 +320,11 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
     try {
       const origins = oldSnap.reexports?.[subpath]?.origins;
       const missing = newSnap.reexports?.[subpath]?.missing;
+      missingReexports = missing ?? [];
       changes.push(...classifySymbolMap(oldEntries[subpath], newSymbols, prefix, name => {
-        // Merged namespace members are flattened to Foo.bar in the snapshot.
-        const exported = plainName(name);
-        const root = origins && Object.hasOwn(origins, exported) ? exported : name.replace(/^typeof /, '').split('.')[0];
+        const root = exportedName(name);
         const chain = origins?.[root];
-        if (!Array.isArray(chain)) return;
-        return missing?.find(m => chain.includes(m.pkg) && (!m.names || m.names.includes(root)))?.pkg;
+        return missing?.find(m => (m.names ? m.names.includes(root) : Array.isArray(chain) && chain.includes(m.pkg)))?.pkg;
       }));
       for (const compareRepeat of queuedRepeats) changes.push(...compareRepeat());
     } finally {
@@ -336,6 +335,11 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
 
   return changes;
 }
+
+// The name a package exports a listed symbol under: members of a merged namespace are
+// listed as `Foo.bar` and a name with a dot as `"a.b"`.
+const exportedName = (listed: string): string =>
+  plainName(/^(?:typeof )?("(?:[^"\\]|\\.)*"|[^.]*)/.exec(listed)![1]);
 
 const isExternal = (symbol: ApiSymbol): boolean => 'external' in symbol && !!symbol.external;
 
@@ -372,7 +376,13 @@ function classifySymbolMap(
   // Removed exports
   for (const name of Object.keys(oldSymbols)) {
     if (!newSymbols[name] && !repeated(name)) {
-      const dependency = unresolvedOrigin?.(name);
+      // Where a nested name came from is not recorded, so any star that did not resolve
+      // could have carried it. The members of an unresolved callable constant are unknown.
+      const dependency = nested
+        ? missingReexports.find((m) => !m.names || m.names.includes(exportedName(name)))?.pkg
+        : unresolvedOrigin?.(name);
+      const unknown = Object.entries(newSymbols).some(([owner, symbol]) =>
+        symbol.kind === 'variable' && symbol.unresolved && name.startsWith(`${owner.replace(/(^|\.)typeof /, '$1')}.`));
       changes.push({
         kind: 'export-removed',
         severity: 'major',
@@ -380,6 +390,9 @@ function classifySymbolMap(
         ...(dependency ? {
           confidence: 'heuristic' as const,
           message: `Cannot confirm export '${prefix + name}' because '${dependency}' did not resolve`,
+        } : unknown ? {
+          confidence: 'heuristic' as const,
+          message: `Cannot confirm property '${prefix + name}' because the type that holds it did not resolve`,
         } : { message: `Export '${prefix + name}' was removed` }),
         oldValue: oldSymbols[name].kind,
       });

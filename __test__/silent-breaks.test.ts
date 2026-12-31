@@ -916,12 +916,57 @@ describe('second review', () => {
     expect(await changes(merged('z', '"f.b"'), merged('"f.b"', 'z'))).toEqual([]);
   });
 
-  it('compares the value half of a name inside a merged namespace', async () => {
-    const release = (type: string, x = 'string') =>
-      `export declare function api(): void; export declare namespace api { ${type} const f: ${x}; }`;
-    expect(await changes(release(''), release('interface f {}'))).toEqual([expect.objectContaining({ kind: 'export-added', symbolPath: 'api.f' })]);
-    expect(await changes(release('interface f {}'), release('interface f {}', 'number')))
-      .toContainEqual(expect.objectContaining({ symbolPath: 'typeof api.f', severity: 'major', confidence: 'proven' }));
+  it('still flags a value inside a merged namespace when a type takes its name', async () => {
+    const release = (inside: string) =>
+      `export interface Config { debug: boolean } export declare function api(): void; export declare namespace api { ${inside} }`;
+    const review = expect.objectContaining({ severity: 'major', confidence: 'heuristic' });
+    expect(await oneBreak(release('const Config: Config;'), release('interface Config { port: number } const Config: Config;'), `${lib} lib.api.Config.debug;`))
+      .toContainEqual(review);
+    expect(await oneBreak(release('let config: string;'), release('interface config {} const config: string;'), `${lib} lib.api.config = 'x';`))
+      .toContainEqual(review);
+  });
+
+  it('reads what a consumer calls on an export with a quoted name', async () => {
+    const tools = (self: string) => `declare const tools: { run(${self}): void }; export { tools as "a.b" };`;
+    expect(await oneBreak(tools(''), tools('this: { x: number }'), `${lib} lib['a.b'].run();`))
+      .toEqual([expect.objectContaining({ symbolPath: '"a.b"', severity: 'major', confidence: 'proven' })]);
+  });
+
+  describe('with a dependency that resolves on one side only', () => {
+    const dep = {
+      'node_modules/dep/package.json': JSON.stringify({ name: 'dep', types: './index.d.ts' }),
+      'node_modules/dep/index.d.ts': "export declare const x: string; export interface Dep { x: string } export declare function f(): void; export declare namespace f { const y: string; } declare const d: string; export default d;",
+    };
+    const keep = 'export declare const keep: string;';
+
+    it.each([
+      ['an imported namespace', { 'index.d.ts': `import * as z from 'dep'; export { z }; ${keep}` }, ['z']],
+      ['an imported name', { 'index.d.ts': `import { x as y } from 'dep'; export { y as z }; ${keep}` }, ['z']],
+      ['a default import', { 'index.d.ts': `import d from 'dep'; export { d as z }; ${keep}` }, ['z']],
+      ['a star in a nested module', { 'index.d.ts': `export * as m from './m.js'; ${keep}`, 'm.d.ts': `export * from 'dep'; ${keep}` }, ['m.x', 'm.Dep', 'm.f', 'm.f.y']],
+      ['a name in a nested module', { 'index.d.ts': `export * as m from './m.js'; ${keep}`, 'm.d.ts': `export { x } from 'dep'; ${keep}` }, ['m.x']],
+      ['a name in an imported module', { 'index.d.ts': `import * as m from './m.js'; export { m }; ${keep}`, 'm.d.ts': `export { x } from 'dep'; ${keep}` }, ['m.x']],
+      ['a quoted name with members', { 'index.d.ts': `export { f as "a b" } from 'dep'; ${keep}` }, ['"a b"', '"a b".y']],
+      ['a callable constant', { 'index.d.ts': `import type { Dep } from 'dep'; export declare const c: { (): void; own: string } & Dep; ${keep}` }, ['c.own', 'c']],
+    ])('asks for review of %s', async (_, files, removed) => {
+      const result = await changes({ ...files, ...dep }, files as Record<string, string>);
+      expect(result.map((c) => c.symbolPath).sort()).toEqual([...removed].sort());
+      expect(new Set(result.map((c) => c.confidence))).toEqual(new Set(['heuristic']));
+    });
+
+    it('still proves a removal the dependency cannot explain', async () => {
+      expect(await changes('export declare const c: { (): void; own: string };', 'export declare const c: string;'))
+        .toContainEqual(expect.objectContaining({ symbolPath: 'c.own', confidence: 'proven' }));
+      const files = (x: string) => ({ 'index.d.ts': `export * as m from './m.js'; ${keep}`, 'm.d.ts': `export { x } from 'dep'; ${x}` });
+      expect(await changes({ ...files('export declare const own: string;'), ...dep }, files('')))
+        .toContainEqual(expect.objectContaining({ kind: 'export-removed', symbolPath: 'm.own', confidence: 'proven' }));
+    });
+
+    it('asks for review when the package moves its own code there', async () => {
+      const own = { 'inner.d.ts': 'export declare const x: string;' };
+      expect(await changes({ 'index.d.ts': `export * as api from './inner.js'; ${keep}`, ...own }, { 'index.d.ts': `export * as api from 'dep'; ${keep}`, ...own }))
+        .toEqual([expect.objectContaining({ symbolPath: 'api', confidence: 'heuristic' })]);
+    });
   });
 
   it('asks for review when a module moves to a dependency', async () => {

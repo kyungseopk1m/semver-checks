@@ -1,12 +1,12 @@
 import { ts, type Project, type SourceFile } from 'ts-morph';
-import type { ApiSnapshot, ApiInterfaceSymbol, ApiVariableSymbol } from './api-snapshot.js';
+import { pathSegment, type ApiSnapshot, type ApiInterfaceSymbol, type ApiVariableSymbol } from './api-snapshot.js';
 
 // Resolve these after serialization so extra checker queries cannot reorder
 // printed unions. Inspect the instantiated property, including private bases.
 export function probePropertyReads(project: Project, files: Record<string, SourceFile>, snapshot: ApiSnapshot) {
   const checker = project.getTypeChecker().compilerObject;
   for (const [key, file] of Object.entries(files)) {
-    const declarations = file.getExportedDeclarations();
+    const declarations = new Map([...file.getExportedDeclarations()].map(([name, nodes]) => [pathSegment(name), nodes]));
     for (const [name, symbol] of Object.entries(snapshot.entrypoints[key])) {
       if (symbol.kind !== 'interface' && symbol.kind !== 'variable') continue;
       const node = declarations.get(name.replace(/^typeof /, ''))?.map(d => d.compilerNode)

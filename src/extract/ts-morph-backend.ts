@@ -29,6 +29,7 @@ import type {
   ApiObjectMembers,
   SerializedType,
 } from './api-snapshot.js';
+import { pathSegment } from './api-snapshot.js';
 
 // TypeScript grades a deprecated *compiler option* as an Error: 5101 "Option X is
 // deprecated" and 5107 "Option 'moduleResolution=node10' is deprecated". Since TS 6.0
@@ -278,8 +279,7 @@ function collectContainerExports(
         // Merged with a value (function/class/...): flatten namespace members as
         // `name.child` so they aren't shadowed by the value symbol.
         for (const [childName, childSym] of Object.entries(nsSymbols)) {
-          const [, half, child] = /^(typeof )?(.*)$/s.exec(childName)!;
-          result[`${half ?? ''}${name}.${child}`] = childSym;
+          result[`${name}.${childName}`] = childSym;
         }
       } else {
         const build = (): ApiSymbol =>
@@ -391,10 +391,6 @@ function mergeInterfaceBlocks<T extends ApiInterfaceSymbol | ApiClassSymbol>(tar
   }
   return merged;
 }
-
-// Paths join names with a dot and mark the value half of a name with `typeof `, so a
-// string name that holds either character is quoted, like a quoted member.
-const pathSegment = (name: string): string => (/[. ]/.test(name) ? JSON.stringify(name) : name);
 
 // Symbol IDs are local to a compiler run, and `#x` is only readable inside its class.
 // A string key can start with `#` too, so the declaration decides.
@@ -1137,10 +1133,12 @@ function convertClass(name: string, node: Node): ApiClassSymbol {
 }
 
 function convertVariable(name: string, node: Node): ApiVariableSymbol {
+  const typeNode = (node as { getTypeNode?: () => Node | undefined }).getTypeNode?.();
   return {
     kind: 'variable',
     name,
     // EDGE-4: use node as context for getText()
-    type: serializeType(node.getType(), node, (node as { getTypeNode?: () => Node | undefined }).getTypeNode?.()),
+    type: serializeType(node.getType(), node, typeNode),
+    ...(typeNode && typeNode.getKind() !== SyntaxKind.AnyKeyword && node.getType().isAny() ? { unresolved: true as const } : {}),
   };
 }
