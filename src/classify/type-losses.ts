@@ -107,11 +107,14 @@ export function findTypeLoss(
   }
 
   // What the consumer hands over: a literal written in place is checked for excess keys,
-  // the result of a callback or the value of a promise is not.
+  // the result of a callback or the value of a promise is not. In a union, another member
+  // can still take the literal.
   type Supplied = false | 'literal' | 'value';
 
   function visit(b: ts.Type, a: ts.Type, supplied: Supplied, path: string, depth: number): TypeLoss | undefined {
     if (b === a || depth > MAX_DEPTH) return undefined;
+    const members = (a.isUnion() ? a.types : [a]).filter((t) =>
+      t.flags & (ts.TypeFlags.StructuredOrInstantiable | ts.TypeFlags.NonPrimitive));
     const olds = objects(b);
     const news = objects(a);
     const pairs: Array<[ts.Type, ts.Type]> = [];
@@ -123,7 +126,8 @@ export function findTypeLoss(
       }
     }
     for (const [o, n] of pairs) {
-      const found = visitObject(o, n, news, supplied, path, depth);
+      const found = visitObject(o, n, members,
+        supplied && members.some((m) => m !== n && !apart(o, m)) ? 'value' : supplied, path, depth);
       if (found) return found;
     }
     return undefined;
@@ -176,9 +180,7 @@ export function findTypeLoss(
         const lost = lostArgument(oldType, newType);
         if (lost) return { reason: `'${key}' no longer accepts ${lost}`, proven: true };
       }
-      // Inside a key that several union members share, another one can allow what this one lost.
-      const shared = supplied && siblings.filter((s) => covers(s, prop.name) && !apart(b, s)).length > 1;
-      const found = visit(oldType, newType, shared ? 'value' : supplied, key, depth + 1);
+      const found = visit(oldType, newType, supplied, key, depth + 1);
       if (found) return found;
     }
 

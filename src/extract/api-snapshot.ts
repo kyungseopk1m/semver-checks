@@ -55,6 +55,8 @@ export interface ApiFunctionSymbol {
   openEnded?: true;
   // A readonly property of a callable constant.
   isReadonly?: true;
+  // Its setter takes less than its getter returns.
+  narrowWrite?: true;
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }

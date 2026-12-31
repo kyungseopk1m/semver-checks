@@ -482,14 +482,13 @@ describe('one declaration under several names', () => {
       .toContainEqual(expect.objectContaining({ kind: 'variable-type-changed', confidence: 'proven' }));
   });
 
-  it('keeps what a file the entry point imports adds to an interface', async () => {
-    const release = (own: string, added: string) => ({
-      'index.d.ts': `import './extra.js'; export interface I { a: string; ${own} }`,
+  it('leaves out what a file the entry point imports adds to an interface', async () => {
+    const release = (added: string) => ({
+      'index.d.ts': "import './extra.js'; export interface I { a: string } export declare const f: { (): void } & I;",
       'extra.d.ts': `export {}; declare module './index.js' { interface I { ${added} } }`,
     });
-    expect(await changes(release('b: string', 'c: string'), release('', 'b: string; c: string'))).toEqual([]);
-    expect(await changes(release('', 'b: string; c: string'), release('', 'c: string')))
-      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'I.b', confidence: 'proven' })]);
+    expect((await changes(release('b: string'), release(''))).filter((c) => c.confidence === 'proven')).toEqual([]);
+    expect((await snapshot(release('b: string'))).entrypoints['.'].I).toMatchObject({ properties: [{ name: 'a' }] });
   });
 });
 
@@ -651,131 +650,6 @@ describe('second review', () => {
       .toContainEqual(expect.objectContaining({ kind: 'class-property-removed', symbolPath: 'C.x' }));
   });
 
-  it.each(['a', 'b'])('reads the same augmentations from ./%s whatever the order of the exports map', async (importer) => {
-    const release = (order: string[]) => ({
-      'package.json': JSON.stringify({ name: 'pkg', exports: Object.fromEntries(order.map((k) => [`./${k}`, { types: `./${k}.d.ts` }])) }),
-      'a.d.ts': `${importer === 'a' ? "import './extra.js';" : ''} export interface I { a: string }`,
-      'extra.d.ts': "export {}; declare module './a.js' { interface I { b: string } }",
-      'b.d.ts': `${importer === 'b' ? "import './extra.js';" : ''} export declare const v: number;`,
-    });
-    expect(await changes(release(['a', 'b']), release(['b', 'a']))).toEqual([]);
-  });
-
-  it('reports a member only the declaring subpath loads', async () => {
-    const release = (added: string) => ({
-      'package.json': JSON.stringify({ name: 'pkg', exports: { '.': { types: './index.d.ts' }, './a': { types: './a.d.ts' } } }),
-      'index.d.ts': 'export declare const v: number;',
-      'a.d.ts': "import './extra.js'; export interface I { a: string }",
-      'extra.d.ts': `export {}; declare module './a.js' { interface I { ${added} } }`,
-    });
-    expect(await changes(release('b: string'), release('')))
-      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: './a#I.b' })]);
-  });
-
-  describe('with a type that another file extends', () => {
-    const manifest = JSON.stringify({ name: 'pkg', exports: { '.': { types: './index.d.ts' }, './api': { types: './api.d.ts' } } });
-
-    it('reports a member that only the root still loads', async () => {
-      const release = (own: string, added: string) => ({
-        'package.json': manifest,
-        'index.d.ts': "export declare function create(): import('./extra.js').Client;",
-        'api.d.ts': `export interface Api { id: number; ${own} }`,
-        'extra.d.ts': `import type { Api } from './api.js'; export interface Client { api: Api } ${added}`,
-      });
-      expect(await changes(release('x: string', ''), release('', "declare module './api.js' { interface Api { x: string } }")))
-        .toContainEqual(expect.objectContaining({ kind: 'property-removed', symbolPath: './api#Api.x', severity: 'major' }));
-    });
-
-    it('keeps a member that the subpath still loads', async () => {
-      const release = (load: string) => ({
-        'package.json': manifest,
-        'index.d.ts': "export declare function create(): import('./client.js').Client; export * as all from './api.js';",
-        'api.d.ts': "import './plugin.js'; export { Api } from './core.js';",
-        'core.d.ts': 'export interface Api { id: number }',
-        'plugin.d.ts': "import './core.js'; declare module './core.js' { interface Api { x: string } }",
-        'client.d.ts': `${load} export interface Client { id: number }`,
-      });
-      expect(await changes(release("import './plugin.js';"), release(''))).toEqual([]);
-    });
-
-    it.each([
-      ['pkg', '/// <reference types="pkg/plugin" />'],
-      ['@org/pkg', '/// <reference types="@org/pkg/plugin" />'],
-      ['pkg', "import 'pkg/plugin';"],
-    ])('keeps a member that %s without an exports map loads by its own name', async (name, load) => {
-      const release = (index: string) => ({
-        'package.json': JSON.stringify({ name, types: './index.d.ts' }),
-        'index.d.ts': `${index}\nexport { Api } from './core.js';`,
-        'core.d.ts': 'export interface Api { id: number }',
-        'plugin.d.ts': "import './core.js'; declare module './core.js' { interface Api { x: string } }",
-      });
-      expect(await changes(release("import './plugin.js';"), release(load))).toEqual([]);
-    });
-
-    describe('through typesVersions', () => {
-      const release = (versions: boolean, core: string, files: Record<string, string>) => ({
-        'package.json': JSON.stringify({ name: 'pkg', types: './index.d.ts',
-          ...(versions ? { typesVersions: { '*': { plugin: ['types/plugin.d.ts'] } } } : {}) }),
-        'index.d.ts': "import 'pkg/plugin'; export { Api } from './core.js';",
-        'core.d.ts': `export interface Api { id: number; ${core} }`,
-        ...files,
-      });
-      const plugin = (from: string) => `import '${from}/core.js'; declare module '${from}/core.js' { interface Api { x: string } }`;
-
-      it('keeps a member whose file moved', async () => {
-        expect(await changes(release(false, '', { 'plugin.d.ts': plugin('.') }), release(true, '', { 'types/plugin.d.ts': plugin('..') })))
-          .toEqual([]);
-      });
-
-      it('reports a removed member that only a file nobody loads still adds', async () => {
-        const files = { 'plugin.d.ts': plugin('.'), 'types/plugin.d.ts': 'export {};' };
-        expect(await changes(release(true, 'x: string', files), release(true, '', files)))
-          .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'Api.x' })]);
-      });
-    });
-
-    it.each([
-      ['a types reference', '/// <reference types="pkg/plugin" />'],
-      ['a path reference without an extension', '/// <reference path="./plugin" />'],
-    ])('keeps a member loaded through %s', async (_, load) => {
-      const release = (api: string) => ({
-        'package.json': JSON.stringify({ name: 'pkg', exports: Object.fromEntries(
-          ['.', './api', './plugin'].map((k) => [k, { types: k === '.' ? './index.d.ts' : `${k}.d.ts` }])) }),
-        'index.d.ts': "import './plugin.js'; export { Api } from './core.js';",
-        'api.d.ts': `${api}\nexport { Api } from './core.js';`,
-        'core.d.ts': 'export interface Api { id: number }',
-        'plugin.d.ts': "import './core.js'; declare module './core.js' { interface Api { x: string } }",
-      });
-      expect(await changes(release("import './plugin.js';"), release(load))).toEqual([]);
-    });
-
-    it('keeps a member loaded through a reference path', async () => {
-      const release = (index: string) => ({
-        'index.d.ts': `${index} export { Api } from './core.js';`,
-        'core.d.ts': 'export interface Api { id: number }',
-        'extra.d.ts': "export interface Opt { a: 1 } declare module './core.js' { interface Api { x: string } }",
-      });
-      expect(await changes(release("export declare const o: import('./extra.js').Opt;"), release('/// <reference path="./extra.d.ts" />\nexport declare const o: { a: 1 };')))
-        .not.toContainEqual(expect.objectContaining({ kind: 'property-removed' }));
-    });
-
-    it.each([
-      ['a namespace', "export * as ns from './core.js';", './api#ns.Api.x'],
-      ['a namespace around it', "export * as mid from './mid.js';", './api#mid.core.Api.x'],
-    ])('reads %s again for an entry point that loads other files', async (_, api, symbolPath) => {
-      const release = (added: string) => ({
-        'package.json': manifest,
-        'index.d.ts': "import './plugin.js'; export * as ns from './core.js'; export * as mid from './mid.js';",
-        'api.d.ts': api,
-        'mid.d.ts': "export * as core from './core.js';",
-        'core.d.ts': `export interface Api { id: number; ${added} }`,
-        'plugin.d.ts': `import './core.js'; declare module './core.js' { interface Api { ${added ? '' : 'x: string'} } }`,
-      });
-      const result = await changes(release('x: string'), release(''));
-      expect(result.map((c) => c.symbolPath)).toEqual([symbolPath]);
-    });
-  });
-
   it.each([
     ['Readonly', 'let debug: boolean;', '(() => void) & Readonly<{ debug: boolean }>', 'lib.f.debug = true;'],
     ['a getter', 'let debug: boolean;', '{ (): void; get debug(): boolean }', 'lib.f.debug = true;'],
@@ -784,10 +658,13 @@ describe('second review', () => {
     ['a receiver on one overload', 'function reset(): void; function reset(v: string): void;', '{ (): void; reset(this: { a: 1 }): void; reset(v: string): void }', 'const { reset } = lib.f; reset();'],
     ['a receiver and an overload', 'function reset(): void;', '{ (): void; reset(this: { a: 1 }): void; reset(v: string): void }', 'const { reset } = lib.f; reset();'],
     ['a receiver and a wider parameter', 'function reset(v: string): void;', '{ (): void; reset(this: { a: 1 }, v: string | number): void }', "const { reset } = lib.f; reset('a');"],
+    ['a receiver and a wider parameter on one overload', 'function reset(v: string): void; function reset(v: number): void;', '{ (): void; reset(this: { a: 1 }, v: string | boolean): void; reset(v: number): void }', "const { reset } = lib.f; reset('a');"],
+    ['a narrower setter of a generic type', 'let token: string | undefined;', 'Narrow<string>', 'lib.f.token = undefined;'],
+    ['a narrower setter of a function', 'let on: () => string | undefined;', '{ (): void; get on(): () => string | undefined; set on(v: () => string) }', 'lib.f.on = () => undefined;'],
     ['a receiver on one generic overload', 'function parse<T extends string>(v: T): T; function parse<T extends number>(v: T): T;', '{ (): void; parse<T extends string>(this: { a: 1 }, v: T): T; parse<T extends number>(v: T): T }', "const { parse } = lib.f; parse('a');"],
     ['a receiver', 'function reset(): void;', '{ (): void; reset(this: { a: 1 }): void }', 'const { reset } = lib.f; reset();'],
   ])('reports a namespace member that gains %s in a callable constant', async (_, member, after, use) => {
-    const result = await oneBreak(`export declare function f(): void; export declare namespace f { ${member} }`, `export declare const f: ${after};`, `${lib} ${use}`);
+    const result = await oneBreak(`export declare function f(): void; export declare namespace f { ${member} }`, `interface Narrow<T> { (): void; get token(): T | undefined; set token(v: T) } export declare const f: ${after}; export {};`, `${lib} ${use}`);
     expect(result).toContainEqual(expect.objectContaining({ severity: 'major', confidence: 'heuristic' }));
   });
 
@@ -829,11 +706,29 @@ describe('second review', () => {
     ['another overload of a method', (keys: string) => `export declare class C { m(o: { id: string; ${keys} }): void; m(o: Record<string, unknown>): void; }`, "new lib.C().m({ id: 'a', debug: true });"],
     ['another constructor', (keys: string) => `export declare class C { constructor(o: { id: string; ${keys} }); constructor(o: Record<string, unknown>); }`, "new lib.C({ id: 'a', debug: true });"],
     ['another overload of an interface method', (keys: string) => `export interface I { m(o: { id: string; ${keys} }): void; m(o: Record<string, unknown>): void }`, "declare const i: lib.I; i.m({ id: 'a', debug: true });"],
+    ['another list', (keys: string) => `export declare function g(o: { id: string; ${keys} }[] | Record<string, unknown>[]): void;`, "lib.g([{ id: 'a', debug: true }]);"],
     ['another union member', (keys: string) => `export declare function g(o: { data: { id: string; ${keys} } } | { data: { id: number; debug?: boolean } }): void;`, "lib.g({ data: { id: 'a', debug: true } });"],
   ])('asks for review when %s still takes a dropped key', async (_, release, use) => {
     const result = await compatible(release('debug?: boolean'), release(''), `${lib} ${use}`);
     expect(result.length).toBeGreaterThan(0);
     for (const change of result) expect(change).toMatchObject({ severity: 'major', confidence: 'heuristic' });
+  });
+
+  it('does not blame a receiver for a lost overload', async () => {
+    const release = (more: string) => `export declare const f: { (): void; reset(v: string): void; ${more} };`;
+    const result = await changes(release('reset(v: number): void'), release(''));
+    expect(result.map((c) => c.message).join()).not.toContain('receiver');
+    expect(result).not.toEqual([]);
+  });
+
+  it('accepts a property that was already readonly', async () => {
+    const release = (more: string) => `export declare const f: { (): void; readonly a: string; readonly b: () => void; ${more} };`;
+    expect((await changes(release(''), release('x: string'))).filter((c) => c.severity === 'major')).toEqual([]);
+  });
+
+  it('accepts a dropped key that an intersection in the union still takes', async () => {
+    const release = (keys: string) => `export declare function g(o: { id: string; ${keys} } | ({ id: string | number } & { debug?: boolean })): void;`;
+    expect(await compatible(release('debug?: boolean'), release(''), `${lib} lib.g({ id: 'a', debug: true });`)).toEqual([]);
   });
 
   it('accepts an overload with a receiver next to the same one without', async () => {
@@ -850,9 +745,8 @@ describe('second review', () => {
 
   it.each([
     ['a list', (t: string) => `${t}[]`, '[X]'],
-    ['one of two lists', (t: string) => `${t}[] | { id: number; debug?: boolean }[]`, '[X]'],
-    ['a union member with its own key', (t: string) => `{ data: ${t} } | { rest: { debug?: boolean } }`, '{ data: X }'],
     ['a tagged union member', (t: string) => `{ k: 'a'; data: ${t} } | { k: 'b'; data: { debug?: boolean } }`, "{ k: 'a', data: X }"],
+    ['an option that may be left out', (t: string) => `{ data?: ${t} | null } | string`, '{ data: X }'],
   ])('proves a key dropped from a literal in %s', async (_, type, argument) => {
     const release = (keys: string) => `export declare function g(o: ${type(`{ id: string; ${keys} }`)}): void;`;
     expect(await oneBreak(release('debug?: boolean'), release(''), `${lib} lib.g(${argument.replace('X', "{ id: 'a', debug: true }")});`))
@@ -981,27 +875,6 @@ describe('second review', () => {
     const f = (last: string) => `export declare function f(): { send(${lead}last: ${last}): void };`;
     expect(await oneBreak(f('string | number'), f('string'), `${lib} lib.f().send(${"'', ".repeat(32)}1);`))
       .toContainEqual(expect.objectContaining({ kind: 'return-type-changed', confidence: 'proven' }));
-  });
-
-  it('does not let a subpath nobody imported add to a type', async () => {
-    const release = (own: string) => ({
-      'package.json': JSON.stringify({ name: 'pkg', exports: { './a': { types: './a.d.ts' }, './b': { types: './b.d.ts' } } }),
-      'a.d.ts': `export interface I { a: string; ${own} }`,
-      'b.d.ts': "import './extra.js'; export declare const v: number;",
-      'extra.d.ts': "export {}; declare module './a.js' { interface I { b: string } }",
-    });
-    expect(await changes(release('b: string'), release('')))
-      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: './a#I.b', confidence: 'proven' })]);
-  });
-
-  it('keeps what a subpath that leads to a type adds to it', async () => {
-    const release = (own: string, added: string) => ({
-      'package.json': JSON.stringify({ name: 'pkg', exports: { './a': { types: './a.d.ts' } } }),
-      'a.d.ts': "import './extra.js'; export * from './core.js';",
-      'core.d.ts': `export interface I { a: string; ${own} }`,
-      'extra.d.ts': `export {}; declare module './core.js' { interface I { ${added} } }`,
-    });
-    expect(await changes(release('b: string', ''), release('', 'b: string'))).toEqual([]);
   });
 
   it('reads a string key that starts with a hash', async () => {

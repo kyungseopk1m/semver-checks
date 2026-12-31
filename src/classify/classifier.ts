@@ -642,14 +642,15 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
     case 'function': {
       const next = newSym as ApiFunctionSymbol;
       const changes = classifyFunctionChanges(name, oldSym, next);
-      if (!oldSym.isReadonly && next.isReadonly) {
+      const lost = lostWrite(oldSym, next);
+      if (lost) {
         changes.push({ kind: 'variable-type-changed', severity: 'major', symbolPath: name,
-          message: `'${name}' became readonly`, confidence: 'heuristic' });
+          message: `'${name}' ${lost}`, confidence: 'heuristic' });
       }
       const call = (s: ApiFunctionSignature): string => [...s.typeParameters.map((t) => t.constraint?.text),
         ...s.parameters.map((p) => `${p.isRest} ${p.isOptional} ${p.type.text}`)].join();
       const [had, has] = [oldSym, next].map((f) => f.signatures.filter((s) => !s.needsReceiver).map(call));
-      if (had.length > 0 && (has.length === 0 ||
+      if (next.signatures.some((s) => s.needsReceiver) && (has.length < had.length ||
           next.signatures.some((s) => s.needsReceiver && had.includes(call(s)) && !has.includes(call(s))))) {
         changes.push({ kind: 'param-type-changed', severity: 'major', symbolPath: name,
           message: `'${name}' can no longer be called without its receiver`, confidence: 'heuristic' });
@@ -2453,6 +2454,13 @@ function classifyTypeAliasChanges(name: string, oldTA: ApiTypeAliasSymbol, newTA
   return changes;
 }
 
+type Writable = { isReadonly?: true; narrowWrite?: true };
+function lostWrite(before: Writable, after: Writable): string | undefined {
+  if (before.isReadonly) return undefined;
+  if (after.isReadonly) return 'became readonly';
+  return after.narrowWrite && !before.narrowWrite ? 'no longer accepts every value it returns' : undefined;
+}
+
 function classifyVariableChanges(name: string, oldVar: ApiVariableSymbol, newVar: ApiVariableSymbol): ApiChange[] {
   // A closed object can lose optional keys without losing structural
   // assignability. Method calls also depend on the enclosing receiver.
@@ -2471,9 +2479,10 @@ function classifyVariableChanges(name: string, oldVar: ApiVariableSymbol, newVar
     message: losses.join(', '),
     oldValue: oldVar.type.text, newValue: newVar.type.text,
   }];
-  if (!oldVar.isReadonly && (newVar.isReadonly || (newVar.narrowWrite && !oldVar.narrowWrite))) return [{
+  const lost = lostWrite(oldVar, newVar);
+  if (lost) return [{
     kind: 'variable-type-changed', severity: 'major', symbolPath: name,
-    message: newVar.isReadonly ? `'${name}' became readonly` : `'${name}' no longer accepts every value it returns`,
+    message: `'${name}' ${lost}`,
     oldValue: oldVar.type.text, newValue: `${newVar.isReadonly ? 'readonly ' : ''}${newVar.type.text}`,
     ...gradedConfidence(oldVar.type.text === newVar.type.text
       ? 'heuristic' : typeChangeConfidence(compareTypeText(oldVar.type.text, newVar.type.text), 'invariant')),
