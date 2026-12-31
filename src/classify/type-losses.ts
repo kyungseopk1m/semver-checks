@@ -1,4 +1,5 @@
 import { ts } from 'ts-morph';
+import { isReadonlySymbol } from '../extract/property-reads.js';
 
 // Assignability in either direction says nothing about three things a consumer can
 // still lose: an optional key (`r.a` and a literal carrying `a` stop compiling), a
@@ -29,16 +30,13 @@ export function findTypeLoss(
   let review: TypeLoss | undefined;
   const seen = new Set<string>();
 
-  // A named type reports its own change under its own name.
+  // A named type reports its own change under its own name. `Readonly` has none to report.
   const named = (t: ts.Type): boolean =>
-    (!!t.aliasSymbol && !isProbeAlias(t.aliasSymbol.name)) || !t.symbol ||
+    (!!t.aliasSymbol && t.aliasSymbol.name !== 'Readonly' && !isProbeAlias(t.aliasSymbol.name)) || !t.symbol ||
     (!ANONYMOUS.has(t.symbol.name) && !isMethod(t.symbol));
   const objects = (t: ts.Type): ts.Type[] =>
     (t.isUnion() ? t.types : [t]).filter((m) => m.flags & ts.TypeFlags.Object);
   const typeOf = (s: ts.Symbol): ts.Type => checker.getTypeOfSymbolAtLocation(s, at);
-  const isReadonly = (s: ts.Symbol): boolean =>
-    !!s.declarations?.length &&
-    s.declarations.every((d) => !!(ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Readonly));
   const isMethod = (s: ts.Symbol): boolean => !!(s.flags & ts.SymbolFlags.Method);
   const onlyUndefined = (t: ts.Type): boolean => !(t.flags & ~(ts.TypeFlags.Undefined | ts.TypeFlags.Never));
 
@@ -164,7 +162,7 @@ export function findTypeLoss(
         review ??= loss;
         continue;
       }
-      if (!supplied && !isReadonly(prop) && isReadonly(next)) {
+      if (!supplied && !isReadonlySymbol(prop) && isReadonlySymbol(next)) {
         review ??= { reason: `'${key}' became readonly`, proven: false };
       }
       const oldType = checker.getNonNullableType(typeOf(prop));

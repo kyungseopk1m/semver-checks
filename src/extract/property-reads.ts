@@ -1,6 +1,15 @@
 import { ts, type Project, type SourceFile } from 'ts-morph';
 import { pathSegment, type ApiSnapshot, type ApiInterfaceSymbol, type ApiVariableSymbol } from './api-snapshot.js';
 
+export function isReadonlySymbol(symbol: ts.Symbol): boolean {
+  const { flags, links, declarations = [] } = symbol as ts.Symbol & { links?: { checkFlags?: number } };
+  // A mapped type such as `Readonly<T>` records its own modifier here, and nowhere public.
+  const [mappedReadonly, mapped] = [1 << 3, 1 << 18].map((flag) => !!((links?.checkFlags ?? 0) & flag));
+  return mappedReadonly || !!(flags & ts.SymbolFlags.GetAccessor && !(flags & ts.SymbolFlags.SetAccessor)) ||
+    !mapped && declarations.length > 0 &&
+      declarations.every((d) => !!(ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Readonly));
+}
+
 // Resolve these after serialization so extra checker queries cannot reorder
 // printed unions. Inspect the instantiated property, including private bases.
 export function probePropertyReads(project: Project, files: Record<string, SourceFile>, snapshot: ApiSnapshot) {

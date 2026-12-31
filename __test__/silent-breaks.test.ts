@@ -698,6 +698,21 @@ describe('second review', () => {
       expect(await changes(release("import './plugin.js';"), release(''))).toEqual([]);
     });
 
+    it.each([
+      ['a types reference', '/// <reference types="pkg/plugin" />'],
+      ['a path reference without an extension', '/// <reference path="./plugin" />'],
+    ])('keeps a member loaded through %s', async (_, load) => {
+      const release = (api: string) => ({
+        'package.json': JSON.stringify({ name: 'pkg', exports: Object.fromEntries(
+          ['.', './api', './plugin'].map((k) => [k, { types: k === '.' ? './index.d.ts' : `${k}.d.ts` }])) }),
+        'index.d.ts': "import './plugin.js'; export { Api } from './core.js';",
+        'api.d.ts': `${api}\nexport { Api } from './core.js';`,
+        'core.d.ts': 'export interface Api { id: number }',
+        'plugin.d.ts': "import './core.js'; declare module './core.js' { interface Api { x: string } }",
+      });
+      expect(await changes(release("import './plugin.js';"), release(load))).toEqual([]);
+    });
+
     it('keeps a member loaded through a reference path', async () => {
       const release = (index: string) => ({
         'index.d.ts': `${index} export { Api } from './core.js';`,
@@ -728,10 +743,23 @@ describe('second review', () => {
   it.each([
     ['Readonly', 'let debug: boolean;', '(() => void) & Readonly<{ debug: boolean }>', 'lib.f.debug = true;'],
     ['a getter', 'let debug: boolean;', '{ (): void; get debug(): boolean }', 'lib.f.debug = true;'],
+    ['a nested Readonly', 'let config: { debug: boolean };', '{ (): void; config: Readonly<{ debug: boolean }> }', 'lib.f.config.debug = true;'],
     ['a receiver', 'function reset(): void;', '{ (): void; reset(this: { a: 1 }): void }', 'const { reset } = lib.f; reset();'],
   ])('reports a namespace member that gains %s in a callable constant', async (_, member, after, use) => {
     const result = await oneBreak(`export declare function f(): void; export declare namespace f { ${member} }`, `export declare const f: ${after};`, `${lib} ${use}`);
     expect(result).toContainEqual(expect.objectContaining({ severity: 'major', confidence: 'heuristic' }));
+  });
+
+  it('reports an added overload with a receiver as minor', async () => {
+    const release = (more: string) => `export declare const f: { (): void; reset(): void; ${more} };`;
+    expect(await compatible(release(''), release('reset(this: { a: 1 }, v: string): void'), `${lib} const { reset } = lib.f; reset();`))
+      .toEqual([expect.objectContaining({ kind: 'overload-added', severity: 'minor' })]);
+  });
+
+  it('accepts a nested property that was already readonly', async () => {
+    const release = (config: string) => `export declare const o: { config: ${config} };`;
+    expect(await compatible(release('{ readonly debug: boolean; level?: 1 }'), release('Readonly<{ debug: boolean; level?: 1 | undefined }>'),
+      `${lib} lib.o.config.debug;`)).toEqual([expect.objectContaining({ message: expect.stringContaining("'config.level' became readonly") })]);
   });
 
   it('accepts a receiver that was already there', async () => {
@@ -742,6 +770,7 @@ describe('second review', () => {
   it.each([
     ['a setter', '{ (): void; get debug(): boolean; set debug(v: boolean) }', 'lib.f.debug = true;'],
     ['a mapped type that drops readonly', '(() => void) & Writable<{ readonly debug: boolean }>', 'lib.f.debug = true;'],
+    ['a receiver that may be void', '{ (): void; debug: boolean; reset(this: void | { a: 1 }): void }', 'const { reset } = lib.f; reset();'],
     ['a void receiver', '{ (): void; debug: boolean; reset(this: void): void }', 'const { reset } = lib.f; reset();'],
   ])('accepts %s in a callable constant', async (_, after, use) => {
     const before = 'export declare const f: { (): void; debug: boolean; reset(): void };';

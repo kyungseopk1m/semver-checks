@@ -1,6 +1,6 @@
 import { recordReexports } from './reexports.js';
 import { bridgeExports } from './export-bridges.js';
-import { probePropertyReads } from './property-reads.js';
+import { isReadonlySymbol, probePropertyReads } from './property-reads.js';
 import { probeCalls } from './call-probes.js';
 import { finishCallbackReads, withParameterReads } from './parameter-reads.js';
 import { probeConstraints } from './constraint-probes.js';
@@ -367,15 +367,35 @@ function loadedWith(root: SourceFile): Set<SourceFile> {
   let loaded = loadedFiles.get(root);
   if (loaded) return loaded;
   loadedFiles.set(root, (loaded = new Set([root])));
-  for (const next of loaded) {
-    // `import('./x.js').T` in a type loads a file as much as a declaration does.
-    const referenced = next.getPathReferenceDirectives()
-      .map((r) => next.getProject().getSourceFile(path.resolve(next.getDirectoryPath(), r.getFileName())));
-    for (const target of [...next.getReferencedSourceFiles(), ...referenced]) {
-      if (target && !target.isInNodeModules()) loaded.add(target);
+  const links = fileLinks(root.getProject());
+  for (const next of loaded) for (const target of links.get(pathKey(next)) ?? []) loaded.add(target);
+  return loaded;
+}
+
+// Imports, `import()` types and both kinds of `/// <reference>` load a file. The compiler
+// records which file asked for which, but keeps the record out of its public types.
+const projectLinks = new WeakMap<Project, Map<string, SourceFile[]>>();
+const pathKey = (file: SourceFile): string => (file.compilerNode as ts.SourceFile & { path: string }).path;
+function fileLinks(project: Project): Map<string, SourceFile[]> {
+  let links = projectLinks.get(project);
+  if (links) return links;
+  projectLinks.set(project, (links = new Map()));
+  const reasons = (project.getProgram().compilerObject as ts.Program & {
+    getFileIncludeReasons(): Map<string, Array<{ file?: string }>>;
+  }).getFileIncludeReasons();
+  const add = (from: string, target: SourceFile): void => void links.set(from, [...(links.get(from) ?? []), target]);
+  for (const target of project.getSourceFiles()) {
+    if (target.isInNodeModules()) continue;
+    for (const { file } of reasons.get(pathKey(target)) ?? []) if (file) add(file, target);
+    // `<reference types="own-name/sub" />` resolves only once the package is installed.
+    for (const reference of target.getTypeReferenceDirectives()) {
+      const own = ts.resolveModuleName(reference.getFileName(), target.getFilePath(), project.getCompilerOptions(),
+        project.getModuleResolutionHost()).resolvedModule;
+      const file = own && project.getSourceFile(own.resolvedFileName);
+      if (file && !file.isInNodeModules()) add(pathKey(target), file);
     }
   }
-  return loaded;
+  return links;
 }
 
 function convertValue(name: string, valueDecls: Node[]): ApiSymbol | null {
@@ -447,15 +467,6 @@ function isHidden(p: MorphSymbol): boolean {
   return p.getName().startsWith('__@') || p.getDeclarations().some((d) => d.getFirstChildByKind(SyntaxKind.PrivateIdentifier));
 }
 
-function isReadonlyProperty(p: MorphSymbol): boolean {
-  const { flags, links } = p.compilerSymbol as ts.Symbol & { links?: { checkFlags?: number } };
-  // A mapped type such as `Readonly<T>` records its own modifier here, and nowhere public.
-  const [mappedReadonly, mapped] = [1 << 3, 1 << 18].map((flag) => !!((links?.checkFlags ?? 0) & flag));
-  return mappedReadonly || !!(flags & ts.SymbolFlags.GetAccessor && !(flags & ts.SymbolFlags.SetAccessor)) ||
-    !mapped && p.getDeclarations().length > 0 && p.getDeclarations().every((d) =>
-      ts.getCombinedModifierFlags(d.compilerNode as ts.Declaration) & ts.ModifierFlags.Readonly);
-}
-
 function callableProperties(node: Node): ApiSymbol[] {
   // Members of a named or mapped type are listed too: moving an inline type into an
   // alias, an interface or a class must not look like a removal.
@@ -468,11 +479,11 @@ function callableProperties(node: Node): ApiSymbol[] {
     return sharedSymbol<ApiSymbol>(node, `${name}|property`, () => {
       const propType = p.getTypeAtLocation(node);
       const declaration = p.getValueDeclaration() as { getTypeNode?: () => Node | undefined } | undefined;
-      const flags = { ...(isReadonlyProperty(p) ? { isReadonly: true as const } : {}), valueExport: true as const };
+      const flags = { ...(isReadonlySymbol(p.compilerSymbol) ? { isReadonly: true as const } : {}), valueExport: true as const };
       const checker = node.getProject().getTypeChecker().compilerObject;
-      const needsReceiver = propType.getCallSignatures().some(({ compilerSignature: { thisParameter } }: any) =>
-        thisParameter && !(checker.getTypeOfSymbolAtLocation(thisParameter, node.compilerNode).flags &
-          (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Void)));
+      const needsReceiver = propType.getCallSignatures().every(({ compilerSignature: { thisParameter } }: any) =>
+        thisParameter && !checker.isTypeAssignableTo(checker.getVoidType(),
+          checker.getTypeOfSymbolAtLocation(thisParameter, node.compilerNode)));
       return propType.getCallSignatures().length > 0
         ? { ...convertFunctionType(name, propType, node), ...flags, ...(needsReceiver ? { needsReceiver: true as const } : {}) }
         : { kind: 'variable', name, type: serializeType(propType, node, declaration?.getTypeNode?.()), ...flags };
