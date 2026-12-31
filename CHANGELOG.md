@@ -22,6 +22,7 @@ All notable changes to this project will be documented in this file.
 - Ask for review instead of proving a removal when an interface member moves to or from a base the package does not export. `openai` 7.43.0 → 7.47.0 goes from 90 proven findings to 12.
 - When a published package names a declaration file it does not ship, read the next condition of its `exports` map, as the compiler does.
 - Report a change to one declaration once instead of repeating it for every entry point or namespace. `zod` 4.1.0 → 4.3.6 goes from 504 findings to 335.
+- Match quoted member names such as `"~standard"` with the base they come from. This removes 34 more false proven findings from the `zod` comparison above.
 - Update ts-morph to 29 and clear 7 `npm audit` findings, two of them critical.
 
 `--strict` decisions on the 291 benchmark pairs are unchanged. `--strict-review` flags three more pairs, in fp-ts and yup, that earlier versions did not read in full. See [accuracy and limitations](https://github.com/kyungseopk1m/semver-checks/blob/v0.19.0/docs/accuracy.md).
