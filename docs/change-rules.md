@@ -125,11 +125,11 @@ A published package is read from the declarations it ships, even when the tarbal
 
 - A name exported as both a type and a value appears as `Foo` for the type and `typeof Foo` for the value.
 - `export * as ns from "./file"` lists the exports of that file under `ns`. A namespace import of another package stays empty.
-- Properties of a callable constant appear as `fn.property`, except those that come from a dependency's types.
-- When modules re-export each other as namespaces, the walk stops where a module contains itself. A namespace that starts or stops repeating a module around it is a review finding.
-- Declaration files that augment the package with `declare module`, such as `react/canary`, are left out of the types they extend unless the main entry point or the file that declares the type loads them.
+- Properties of a callable constant appear as `fn.property`, except those that come from a dependency's types. A property that moves to a dependency needs review.
+- When modules re-export each other as namespaces, each module is listed once per entry point. A repeat is compared with that listing.
+- Declaration files that augment the package with `declare module`, such as `react/canary`, are left out of the types they extend unless the main entry point or the file that declares the type loads them. In a package without a root entry point, any entry point that leads to the type counts.
 - A change to one declaration is reported once, under the first path that reaches it. Added and removed names are listed for every entry point, unless one file serves several of them. A local alias such as `export { f, f as g }` counts as a second name.
-- Snapshots read back from JSON no longer record which paths share a declaration. Findings then repeat for each path, and the recommended bump stays the same.
+- Snapshots read back from JSON no longer record which paths share a declaration. Findings then repeat for each path. A class or interface can also need review under a namespace that does not list its base.
 
 ### Unresolved re-exports
 
