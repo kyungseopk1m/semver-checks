@@ -55,8 +55,10 @@ export interface ApiFunctionSymbol {
   openEnded?: true;
   // A readonly property of a callable constant.
   isReadonly?: true;
-  // Its setter takes less than its getter returns.
-  narrowWrite?: true;
+  // What its setter takes, when that may be less than its getter returns.
+  narrowWrite?: string;
+  // Listed from the type of a callable constant, not from a namespace.
+  ofConstant?: true;
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }
@@ -109,6 +111,8 @@ export interface ApiInterfaceSymbol {
   // Optional for backward compatibility with snapshots produced before 0.6.1;
   // absent is "unknown", not "no bases", and the diff skips the comparison.
   heritage?: string[];
+  // Names from every block of a merged interface but the first declaration.
+  mergedMembers?: string[];
   // Names that `declare module` blocks add in other files. Consumers see them only when
   // they load those files.
   augmentedMembers?: string[];
@@ -220,6 +224,8 @@ export interface ApiClassSymbol {
   // Public instance names contributed by the resolved base, including indirect
   // ancestors. Absent for unresolved bases and older snapshots.
   inheritedMembers?: string[];
+  // Names from every block of a merged interface but the first declaration.
+  mergedMembers?: string[];
   // Names that `declare module` blocks add in other files. Consumers see them only when
   // they load those files.
   augmentedMembers?: string[];
@@ -258,8 +264,10 @@ export interface ApiVariableSymbol {
   type: SerializedType;
   // A readonly property of a callable constant.
   isReadonly?: true;
-  // Its setter takes less than its getter returns.
-  narrowWrite?: true;
+  // What its setter takes, when that may be less than its getter returns.
+  narrowWrite?: string;
+  // Listed from the type of a callable constant, not from a namespace.
+  ofConstant?: true;
   // A property that a callable constant gets from a dependency's types, listed by name
   // only: a comparison can find the dependency installed on one side only.
   external?: true;

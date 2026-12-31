@@ -653,11 +653,12 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
         free: f.signatures.filter((s) => !s.needsReceiver).map(call),
         bound: f.signatures.filter((s) => s.needsReceiver).map(call),
       }));
-      if (has.bound.some((c) => !had.bound.includes(c)) && had.free.some((c) => !has.free.includes(c))) {
+      if (has.bound.length > 0 && had.free.some((c) => !has.free.includes(c)) &&
+          (has.free.length < had.free.length || has.bound.some((c) => !had.bound.includes(c)))) {
         changes.push({ kind: 'param-type-changed', severity: 'major', symbolPath: name,
           message: `'${name}' can no longer be called without its receiver`, confidence: 'heuristic' });
       }
-      return changes;
+      return withRewrite(name, oldSym, next, changes);
     }
     case 'interface':
       return classifyInterfaceChanges(name, oldSym, newSym as ApiInterfaceSymbol, bases);
@@ -1317,8 +1318,8 @@ function classifySignatureLists(
 
 // A member that left its interface or class for a base the package does not export under a
 // name of its own, or came from one. Consumers still see it, but its type there is
-// not in the snapshot, so the finding asks for review. The same goes for a member that
-// moved to or from a module augmentation.
+// not in the snapshot, so the finding asks for review. The same goes for a member of a
+// merged block that moved to or from a module augmentation.
 function gradeMovedMembers(
   name: string, changes: ApiChange[],
   oldIf: ApiInterfaceSymbol | ApiClassSymbol, newIf: ApiInterfaceSymbol | ApiClassSymbol,
@@ -1327,9 +1328,10 @@ function gradeMovedMembers(
     const removed = /^(?:property|interface-method|class-property|class-method)-removed$/.test(change.kind);
     const side = removed ? newIf
       : /^required-(?:property|interface-method|class-property)-added$/.test(change.kind) ? oldIf : undefined;
-    const member = plainName(change.symbolPath.slice(name.length + 1));
-    const origin = side?.augmentedMembers?.includes(member) ? 'added by a module augmentation'
-      : side?.inheritedMembers?.includes(member) ? 'inherited from a base' : undefined;
+    const member = change.symbolPath.slice(name.length + 1);
+    const merged = (removed ? oldIf : newIf).mergedMembers?.includes(member);
+    const origin = merged && side?.augmentedMembers?.includes(member) ? 'added by a module augmentation'
+      : side?.inheritedMembers?.includes(plainName(member)) ? 'inherited from a base' : undefined;
     if (!origin) return change;
     return { ...change, message: `${change.message} (${removed ? 'now' : 'previously'} ${origin})`, confidence: 'heuristic' };
   });
@@ -2461,11 +2463,19 @@ function classifyTypeAliasChanges(name: string, oldTA: ApiTypeAliasSymbol, newTA
   return changes;
 }
 
-type Writable = { isReadonly?: true; narrowWrite?: true };
+// A namespace member rewritten as a property of a callable constant can also be assigned,
+// so a change that only widens what a call accepts still needs review.
+function withRewrite(name: string, before: { ofConstant?: true }, after: { ofConstant?: true }, changes: ApiChange[]): ApiChange[] {
+  if (before.ofConstant || !after.ofConstant || !changes.length || changes.some((c) => c.severity === 'major')) return changes;
+  return [...changes, { kind: 'variable-type-changed', severity: 'major', symbolPath: name,
+    message: `'${name}' is now a property of a constant and its type changed`, confidence: 'heuristic' }];
+}
+
+type Writable = { isReadonly?: true; narrowWrite?: string };
 function lostWrite(before: Writable, after: Writable): string | undefined {
   if (before.isReadonly) return undefined;
   if (after.isReadonly) return 'became readonly';
-  return after.narrowWrite && !before.narrowWrite ? 'no longer accepts every value it returns' : undefined;
+  return after.narrowWrite && after.narrowWrite !== before.narrowWrite ? 'no longer accepts every value it returns' : undefined;
 }
 
 function classifyVariableChanges(name: string, oldVar: ApiVariableSymbol, newVar: ApiVariableSymbol): ApiChange[] {

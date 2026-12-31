@@ -374,7 +374,7 @@ function convertValue(name: string, valueDecls: Node[]): ApiSymbol | null {
     const blocks = valueDecls.filter((d) => d !== primary && Node.isInterfaceDeclaration(d));
     // The checker merges other files into the type, not into the declaration's own symbol.
     const augmentedMembers = primary.getType().getSymbol()?.getDeclarations().some(isAugmentation)
-      ? primary.getType().getProperties().filter((p) => p.getDeclarations().some(isAugmentation)).map((p) => p.getName()) : [];
+      ? primary.getType().getProperties().filter((p) => p.getDeclarations().some(isAugmentation)).map((p) => memberName(p.getDeclarations().find(isAugmentation) as InterfaceDeclaration)) : [];
     return {
       ...(blocks.length ? mergeInterfaceBlocks(symbol, blocks.map((d) => convertInterface(name, d))) : symbol),
       ...(augmentedMembers.length ? { augmentedMembers } : {}),
@@ -403,7 +403,8 @@ function convertValue(name: string, valueDecls: Node[]): ApiSymbol | null {
 // must have the same type in each block; overloads of later blocks come first.
 function mergeInterfaceBlocks<T extends ApiInterfaceSymbol | ApiClassSymbol>(target: T, blocks: ApiInterfaceSymbol[]): T {
   const isStatic = target.kind === 'class' ? { isStatic: false } : {};
-  const merged = { ...target, properties: [...target.properties], methods: [...target.methods] } as T;
+  const merged = { ...target, properties: [...target.properties], methods: [...target.methods],
+    mergedMembers: blocks.flatMap((b) => [...b.properties, ...b.methods]).map((m) => m.name) } as T;
   const properties = merged.properties as Array<ApiInterfaceProperty & { isStatic?: boolean }>;
   const methods = merged.methods as Array<ApiInterfaceMethod & { isStatic?: boolean }>;
   for (const block of blocks) {
@@ -432,14 +433,15 @@ function isHidden(p: MorphSymbol): boolean {
   return p.getName().startsWith('__@') || p.getDeclarations().some((d) => d.getFirstChildByKind(SyntaxKind.PrivateIdentifier));
 }
 
+const typeName = (checker: ts.TypeChecker, t: ts.Type): string =>
+  checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseFullyQualifiedType);
 // Assignable is not enough: a literal with a key that only the getter's type has is rejected.
 function takesAll(checker: ts.TypeChecker, written: ts.Type, read: ts.Type): boolean {
   if (written.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
   const members = (t: ts.Type): ts.Type[] => (t.isUnion() ? t.types : [t]);
-  const text = (t: ts.Type): string => checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation);
-  const taken = new Set(members(written).map(text));
+  const taken = new Set(members(written).map((t) => typeName(checker, t)));
   return checker.isTypeAssignableTo(read, written) &&
-    members(read).every((t) => !(t.flags & ts.TypeFlags.StructuredOrInstantiable) || taken.has(text(t)));
+    members(read).every((t) => !(t.flags & ts.TypeFlags.StructuredOrInstantiable) || taken.has(typeName(checker, t)));
 }
 
 function callableProperties(node: Node): ApiSymbol[] {
@@ -456,11 +458,12 @@ function callableProperties(node: Node): ApiSymbol[] {
       const declaration = p.getValueDeclaration() as { getTypeNode?: () => Node | undefined } | undefined;
       const checker = node.getProject().getTypeChecker().compilerObject;
       const read = p.getDeclarations().find(Node.isGetAccessorDeclaration)?.getReturnType().compilerType;
-      const written = p.getDeclarations().find(Node.isSetAccessorDeclaration)?.getParameters()[0]?.getType().compilerType;
+      const written = p.getDeclarations().find(Node.isSetAccessorDeclaration)?.getParameters()[0];
       const flags = {
         ...(isReadonlySymbol(p.compilerSymbol) ? { isReadonly: true as const } : {}),
-        ...(read && written && !takesAll(checker, written, read) ? { narrowWrite: true as const } : {}),
-        valueExport: true as const,
+        ...(read && written && !takesAll(checker, written.getType().compilerType, read)
+          ? { narrowWrite: serializeType(written.getType(), node, written.getTypeNode()).text } : {}),
+        ofConstant: true as const, valueExport: true as const,
       };
       const calls = propType.getCallSignatures();
       if (calls.length > 0) {

@@ -449,17 +449,17 @@ describe('one declaration under several names', () => {
       'canary.d.ts': `export {}; declare module './api.js' { interface A { ${optional} } }`,
     });
     expect(await changes(release('a: string; b: string', ''), release('a: string', 'b: string')))
-      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'A.b', confidence: 'heuristic' })]);
+      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'A.b', confidence: 'proven' })]);
   });
 
   it.each([
     ['an interface', 'export interface Client { id: string }'],
     ['a class', 'export declare class Client { id: string }'],
   ])('asks for review when a member of %s moves into an augmentation', async (_, base) => {
-    const own = { 'index.d.ts': `${base} export interface Client { ping(): void; x: string }` };
+    const own = { 'index.d.ts': `${base} export interface Client { ping(): void; x: string; 'x-y': string; [Symbol.iterator](): IterableIterator<string> }` };
     const moved = {
       'index.d.ts': `import './extra.js'; ${base}`,
-      'extra.d.ts': "import './index.js'; declare module './index.js' { interface Client { ping(): void; x: string } }",
+      'extra.d.ts': "import './index.js'; declare module './index.js' { interface Client { ping(): void; x: string; 'x-y': string; [Symbol.iterator](): IterableIterator<string> } }",
     };
     for (const result of [await changes(own, moved), await changes(moved, own)]) {
       expect(result).not.toEqual([]);
@@ -676,6 +676,7 @@ describe('second review', () => {
     ['a receiver and a wider parameter', 'function reset(v: string): void;', '{ (): void; reset(this: { a: 1 }, v: string | number): void }', "const { reset } = lib.f; reset('a');"],
     ['a receiver and a wider parameter on one overload', 'function reset(v: string): void; function reset(v: number): void;', '{ (): void; reset(this: { a: 1 }, v: string | boolean): void; reset(v: number): void }', "const { reset } = lib.f; reset('a');"],
     ['a receiver and a wider parameter next to a new overload', 'function reset(v: string): void;', '{ (): void; reset(this: { a: 1 }, v: string | number): void; reset(): void }', "const { reset } = lib.f; reset('a');"],
+    ['a callback that receives more', 'let on: (v: string) => void;', '{ (): void; on: (v: string | number) => void }', 'lib.f.on = (v: string) => {};'],
     ['a setter that drops a key', 'let config: { id: string; debug?: boolean };', '{ (): void; get config(): { id: string; debug?: boolean }; set config(v: { id: string }) }', "lib.f.config = { id: 'a', debug: true };"],
     ['a narrower setter of a generic type', 'let token: string | undefined;', 'Narrow<string>', 'lib.f.token = undefined;'],
     ['a narrower setter of a function', 'let on: () => string | undefined;', '{ (): void; get on(): () => string | undefined; set on(v: () => string) }', 'lib.f.on = () => undefined;'],
@@ -724,6 +725,54 @@ describe('second review', () => {
       `export declare const f: { (): void; get on(): ${read}; set on(v: ${written}) };`,
       `${lib} lib.f.on = ${value};`,
     )).toEqual([]);
+  });
+
+  it('tells apart two types with one name in a setter', async () => {
+    const files = {
+      'options.d.ts': 'export interface Config { id: string; debug?: boolean }',
+      'input.d.ts': 'export interface Config { id: string }',
+    };
+    const release = (f: string) => ({ ...files, 'index.d.ts': `import type { Config as Options } from './options.js'; import type { Config as Input } from './input.js'; ${f}` });
+    expect(await changes(
+      release('export declare function f(): void; export declare namespace f { let config: Options; }'),
+      release('export declare const f: { (): void; get config(): Options; set config(v: Input) };'),
+    )).toEqual([expect.objectContaining({ symbolPath: 'f.config', severity: 'major', confidence: 'heuristic' })]);
+  });
+
+  it('accepts a setter that keeps taking a type from another file', async () => {
+    const release = (more: string) => ({
+      'input.d.ts': 'export interface Input { id: string }',
+      'index.d.ts': `export declare const f: { (): void; get c(): { id: string; a?: 1 }; set c(v: import('./input.js').Input); ${more} };`,
+    });
+    expect((await changes(release(''), release('x: string'))).filter((c) => c.severity === 'major')).toEqual([]);
+  });
+
+  it('reports a setter that keeps narrowing', async () => {
+    const release = (keys: string) => `export declare const f: { (): void; get c(): { id: string }; set c(v: { id: string; ${keys} }) };`;
+    expect(await oneBreak(release('debug?: boolean'), release('other: number'), `${lib} lib.f.c = { id: 'a' };`))
+      .toEqual([expect.objectContaining({ symbolPath: 'f.c', severity: 'major', confidence: 'heuristic' })]);
+  });
+
+  it('reports a free call lost next to an overload that already had a receiver', async () => {
+    const release = (last: string) => `export declare const f: { (): void; reset(this: { id: string }, v: string): void; reset(${last}v: string): void };`;
+    expect(await oneBreak(release(''), release('this: { id: number }, '), `${lib} const { reset } = lib.f; reset('a');`))
+      .toContainEqual(expect.objectContaining({ symbolPath: 'f.reset', severity: 'major', confidence: 'heuristic' }));
+  });
+
+  it('reports a free call that a new receiver takes over', async () => {
+    const release = (reset: string) => `export declare const f: { (): void; ${reset} };`;
+    expect(await oneBreak(release('reset(v: string): void'), release('reset(this: { a: 1 }, v: string | number): void; reset(): void'),
+      `${lib} const { reset } = lib.f; reset('a');`))
+      .toContainEqual(expect.objectContaining({ symbolPath: 'f.reset', severity: 'major', confidence: 'heuristic' }));
+  });
+
+  it('proves a removed static member that an augmentation also adds to instances', async () => {
+    const release = (own: string) => ({
+      'index.d.ts': `import './extra.js'; export declare class Client { id: string; ${own} } export interface Client { x: string }`,
+      'extra.d.ts': "import './index.js'; declare module './index.js' { interface Client { ping(): void } }",
+    });
+    expect(await changes(release('static ping(): void'), release('')))
+      .toEqual([expect.objectContaining({ symbolPath: 'Client.ping', confidence: 'proven' })]);
   });
 
   it('accepts a setter that was already narrower', async () => {
