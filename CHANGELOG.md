@@ -20,6 +20,7 @@ All notable changes to this project will be documented in this file.
 
 - Read a published package from its declarations when the tarball also ships source or its own `tsconfig.json`. `@trpc/server` 11.15.0 → 11.22.1 no longer reports two false proven heritage changes, and the subpaths of `openai` are read from the files consumers get.
 - Ask for review instead of proving a removal when an interface member moves to or from a base the package does not export, or a class takes one over. `openai` 7.43.0 → 7.47.0 goes from 90 proven findings to 12.
+- Ask for review instead of proving a removal when a member moves into a `declare module` block of another file, which consumers may still load.
 - When a published package names a declaration file it does not ship, read the next `exports` condition that applies to an `import`, or else to a `require`, as the compiler does.
 - Report a change to one declaration once instead of repeating it for every entry point or namespace. `zod` 4.1.0 → 4.3.6 goes from 504 findings to 335.
 - Match quoted member names such as `"~standard"` with the base they come from. This removes 34 more false proven findings from the `zod` comparison above.

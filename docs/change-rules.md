@@ -128,7 +128,7 @@ A published package is read from the declarations it ships, even when the tarbal
 - Properties of a callable constant appear as `fn.property`. Those that come from a dependency's types are not compared, and a property that moves to a dependency needs review.
 - A string export name that holds a dot or a space is quoted in paths, as in `"a.b"`.
 - When modules re-export each other as namespaces, each module is listed once per entry point. A repeat is compared with that listing.
-- Declaration files that augment the package with `declare module`, such as `react/canary`, are left out of the types they extend, whether or not an entry point loads them. A member that moves into such a file is reported as removed.
+- Declaration files that augment the package with `declare module`, such as `react/canary`, are left out of the types they extend, whether or not an entry point loads them. A member that moves into such a file needs review.
 - A change to one declaration is reported once, under the first path that reaches it. Added and removed names are listed for every entry point, unless one file serves several of them. A local alias such as `export { f, f as g }` counts as a second name.
 - Snapshots read back from JSON no longer record which paths share a declaration. Findings then repeat for each path. A class or interface can also need review under a namespace that does not list its base.
 
