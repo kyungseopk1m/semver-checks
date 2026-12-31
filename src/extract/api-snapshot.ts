@@ -48,6 +48,9 @@ export interface ApiFunctionSymbol {
   kind: 'function';
   name: string;
   signatures: ApiFunctionSignature[];
+  // Members can exist without being listed: a package behind the declaration did not
+  // resolve, or an index signature answers for any name. Set on callable constants.
+  openEnded?: true;
   // A readonly property of a callable constant.
   isReadonly?: true;
   // See `valueExport` on ApiClassSymbol.
@@ -248,8 +251,10 @@ export interface ApiVariableSymbol {
   // A property that a callable constant gets from a dependency's types, listed by name
   // only: a comparison can find the dependency installed on one side only.
   external?: true;
-  // The declared type names something that did not resolve, so its members are unknown.
+  // An export that could not be read, mostly because its source did not resolve.
   unresolved?: true;
+  // See `openEnded` on ApiFunctionSymbol.
+  openEnded?: true;
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }
@@ -264,6 +269,8 @@ export interface ApiNamespaceSymbol {
   symbols: Record<string, ApiSymbol>;
   // The module of another package, whose exports are not listed.
   external?: true;
+  // An `export *` of the module did not resolve, so names can be missing.
+  openEnded?: true;
   // Files that re-export each other as namespaces are listed once per entry point. A
   // repeat has an empty map and names the path of the listing, empty for the entry itself.
   sameAs?: string[];
@@ -288,6 +295,8 @@ export interface ApiSnapshot {
     missing: Array<{ pkg: string; names?: string[] }>;
   }>;
 }
+
+export const isUnresolved = (symbol?: ApiSymbol): boolean => symbol?.kind === 'variable' && !!symbol.unresolved;
 
 // A symbol that carries no shape: an `any`-typed value or alias, or a namespace
 // whose members are all themselves opaque (an empty one included — it says

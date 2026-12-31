@@ -8,6 +8,7 @@ import type {
   ApiTypeAliasSymbol,
   ApiTypeParameter,
 } from '../extract/api-snapshot.js';
+import { isUnresolved } from '../extract/api-snapshot.js';
 import { mentionsAny } from './literal-spans.js';
 
 // Render a snapshot's exported symbols back into ambient declaration text, so the
@@ -142,7 +143,7 @@ export function renderScopeDeclarations(symbols: Record<string, ApiSymbol>): Ren
   const declarations = new Map<string, string>();
   const omitted = new Set<string>();
   for (const [name, sym] of Object.entries(symbols)) {
-    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) continue;
+    if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) || isUnresolved(sym)) continue;
     if (OMITTED_KINDS.has(sym.kind)) {
       omitted.add(name);
       continue;

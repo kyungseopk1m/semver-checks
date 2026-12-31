@@ -8,6 +8,7 @@ import {
   heritageComparisonKey, heritageDisplay, movedOntoABase, namesAnUnresolvedBase, classHeritageChange, plainName,
 } from './heritage.js';
 import type { ApiSnapshot, ApiSymbol, ApiFunctionSymbol, ApiInterfaceSymbol, ApiInterfaceProperty, ApiInterfaceMethod, ApiEnumSymbol, ApiClassSymbol, ApiTypeAliasSymbol, ApiVariableSymbol, ApiNamespaceSymbol, ApiTypeParameter, ApiFunctionSignature, ApiIndexSignature } from '../extract/api-snapshot.js';
+import { isUnresolved } from '../extract/api-snapshot.js';
 import type { ApiChange, Confidence } from '../types.js';
 import { clearVarianceScope, compareTypeText, setVarianceScope, type TypeRelation } from './variance.js';
 import { UNPRINTABLE_SUFFIX } from '../extract/unprintable.js';
@@ -175,7 +176,6 @@ let reportedFor = new WeakMap<ApiSymbol, WeakMap<ApiSymbol, Set<string>>>();
 let loopListings = new WeakMap<ApiSymbol, Record<string, ApiSymbol>>();
 let comparedNamespaces = new WeakMap<object, WeakSet<object>>();
 let queuedRepeats: Array<() => ApiChange[]> = [];
-let missingReexports: Array<{ pkg: string; names?: string[] }> = [];
 
 function linkLoops(entry: Record<string, ApiSymbol>): void {
   const find = (at: string[]): Record<string, ApiSymbol> | undefined => {
@@ -224,8 +224,9 @@ function alignTypeAndValue(
 ): [Record<string, ApiSymbol>, Record<string, ApiSymbol>] {
   const align = (split: Record<string, ApiSymbol>, other: Record<string, ApiSymbol>): void => {
     for (const key of Object.keys(split)) {
-      if (!key.startsWith('typeof ') || other[key]) continue;
-      const name = key.slice('typeof '.length);
+      const [, owner, own] = /^(|.*\.)typeof (.*)$/s.exec(key) ?? [];
+      if (own === undefined || other[key]) continue;
+      const name = owner + own;
       const kind = other[name]?.kind;
       if (kind === 'class' || kind === 'enum') {
         delete split[key];
@@ -237,7 +238,9 @@ function alignTypeAndValue(
         for (const k of values) delete other[k];
         continue;
       }
-      if (kind !== 'variable' && kind !== 'function') continue;
+      // Inside a merged namespace the added type can shadow the one the value names, or
+      // come with a value that became const. Neither shows, so the pair stays unaligned.
+      if (owner || (kind !== 'variable' && kind !== 'function')) continue;
       other[key] = other[name];
       delete other[name];
     }
@@ -320,11 +323,11 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
     try {
       const origins = oldSnap.reexports?.[subpath]?.origins;
       const missing = newSnap.reexports?.[subpath]?.missing;
-      missingReexports = missing ?? [];
       changes.push(...classifySymbolMap(oldEntries[subpath], newSymbols, prefix, name => {
         const root = exportedName(name);
         const chain = origins?.[root];
-        return missing?.find(m => (m.names ? m.names.includes(root) : Array.isArray(chain) && chain.includes(m.pkg)))?.pkg;
+        if (!Array.isArray(chain)) return;
+        return missing?.find(m => chain.includes(m.pkg) && (!m.names || m.names.includes(root)))?.pkg;
       }));
       for (const compareRepeat of queuedRepeats) changes.push(...compareRepeat());
     } finally {
@@ -341,7 +344,7 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
 const exportedName = (listed: string): string =>
   plainName(/^(?:typeof )?("(?:[^"\\]|\\.)*"|[^.]*)/.exec(listed)![1]);
 
-const isExternal = (symbol: ApiSymbol): boolean => 'external' in symbol && !!symbol.external;
+const isDependencyProperty = (symbol?: ApiSymbol): boolean => symbol?.kind === 'variable' && !!symbol.external;
 
 const movedToDependency = (symbolPath: string, before: ApiSymbol): ApiChange => ({
   kind: 'export-removed', severity: 'major', symbolPath, confidence: 'heuristic',
@@ -357,18 +360,24 @@ function classifySymbolMap(
   after: Record<string, ApiSymbol>,
   prefix: string,
   unresolvedOrigin?: (name: string) => string | undefined,
-  nested = false,
+  nested?: 'open' | 'closed',
 ): ApiChange[] {
   const changes: ApiChange[] = [];
   const [oldSymbols, newSymbols] = alignTypeAndValue(before, after);
-  const repeated = (name: string): boolean => nested && !!directPairs.get(oldSymbols[name])?.has(newSymbols[name]);
+  const repeated = (name: string): boolean => !!nested && !!directPairs.get(oldSymbols[name])?.has(newSymbols[name]);
 
-  // A property of a callable constant that comes from a dependency has nothing to
-  // compare. One that moved there is still worth a look.
+  // The members of these owners are not all listed, so a missing one proves nothing.
+  const openOwners = Object.entries(newSymbols)
+    .filter(([, s]) => isUnresolved(s) || ((s.kind === 'variable' || s.kind === 'function') && s.openEnded))
+    .map(([owner]) => `${owner.replace(/(^|\.)typeof /, '$1')}.`);
+
+  // What comes from a dependency has nothing to compare. What moved there is still
+  // worth a look. A name that did not resolve before counts as not exported.
   for (const name of new Set([...Object.keys(oldSymbols), ...Object.keys(newSymbols)])) {
     const [from, to] = [oldSymbols[name], newSymbols[name]];
-    if (![from, to].some((s) => s?.kind === 'variable' && s.external)) continue;
-    if (from && !isExternal(from)) changes.push(movedToDependency(prefix + name, from));
+    if (isUnresolved(from)) delete oldSymbols[name];
+    if (!isDependencyProperty(from) && !isDependencyProperty(to) && !isUnresolved(to)) continue;
+    if (oldSymbols[name] && !isDependencyProperty(from)) changes.push(movedToDependency(prefix + name, from));
     delete oldSymbols[name];
     delete newSymbols[name];
   }
@@ -376,13 +385,9 @@ function classifySymbolMap(
   // Removed exports
   for (const name of Object.keys(oldSymbols)) {
     if (!newSymbols[name] && !repeated(name)) {
-      // Where a nested name came from is not recorded, so any star that did not resolve
-      // could have carried it. The members of an unresolved callable constant are unknown.
-      const dependency = nested
-        ? missingReexports.find((m) => !m.names || m.names.includes(exportedName(name)))?.pkg
-        : unresolvedOrigin?.(name);
-      const unknown = Object.entries(newSymbols).some(([owner, symbol]) =>
-        symbol.kind === 'variable' && symbol.unresolved && name.startsWith(`${owner.replace(/(^|\.)typeof /, '$1')}.`));
+      const dependency = unresolvedOrigin?.(name);
+      const listed = `${name.replace(/(^|\.)typeof /, '$1')}.`;
+      const unknown = nested === 'open' || openOwners.some((owner) => listed.startsWith(owner));
       changes.push({
         kind: 'export-removed',
         severity: 'major',
@@ -392,7 +397,7 @@ function classifySymbolMap(
           message: `Cannot confirm export '${prefix + name}' because '${dependency}' did not resolve`,
         } : unknown ? {
           confidence: 'heuristic' as const,
-          message: `Cannot confirm property '${prefix + name}' because the type that holds it did not resolve`,
+          message: `Cannot confirm that '${prefix + name}' was removed because its owner is not fully listed`,
         } : { message: `Export '${prefix + name}' was removed` }),
         oldValue: oldSymbols[name].kind,
       });
@@ -660,7 +665,7 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       const repeats = oldSym.sameAs !== undefined || next.sameAs !== undefined;
       if (repeats && comparedNamespaces.get(from)?.has(to)) return [];
       comparedNamespaces.set(from, (comparedNamespaces.get(from) ?? new WeakSet()).add(to));
-      const members = () => classifySymbolMap(from, to, `${name}.`, undefined, true);
+      const members = () => classifySymbolMap(from, to, `${name}.`, undefined, next.openEnded ? 'open' : 'closed');
       if (!repeats) return members();
       queuedRepeats.push(members);
       return [];

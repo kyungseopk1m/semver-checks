@@ -29,7 +29,7 @@ import type {
   ApiObjectMembers,
   SerializedType,
 } from './api-snapshot.js';
-import { pathSegment } from './api-snapshot.js';
+import { isUnresolved, pathSegment } from './api-snapshot.js';
 
 // TypeScript grades a deprecated *compiler option* as an Error: 5101 "Option X is
 // deprecated" and 5107 "Option 'moduleResolution=node10' is deprecated". Since TS 6.0
@@ -88,7 +88,8 @@ export function extractFromPath(projectPath: string, entry?: string | string[], 
     listedAt = new Map();
     const own = byFile.get(file) ?? collectFileExports(file);
     byFile.set(file, own);
-    entrypoints[subpath] = Object.keys(own).length > 0 ? own : collectAmbientModuleExports(project, file, projectPath);
+    entrypoints[subpath] = Object.values(own).some((s) => !isUnresolved(s))
+      ? own : { ...own, ...collectAmbientModuleExports(project, file, projectPath) };
   }
 
   finishCallbackReads(project);
@@ -225,7 +226,7 @@ function collectContainerExports(
     for (const [key, decls] of halves) {
       const converted = decls.length > 0 ? sharedSymbol(decls[0], name, () => convertValue(name, decls)) : null;
       if (!converted) continue;
-      const flags: { typeOnly?: true; valueExport?: true } = {};
+      const flags: { typeOnly?: true; valueExport?: true; openEnded?: true } = {};
       if (
         (converted.kind === 'interface' || converted.kind === 'type-alias') &&
         declarations.every(
@@ -246,9 +247,11 @@ function collectContainerExports(
       }
       // `const f: { (x: string): void; version: string }` is read as a function, so
       // its properties are listed the way a merged namespace lists its members.
+      const callable = converted.kind === 'function' && Node.isVariableDeclaration(decls[0]);
+      if (callable && (decls[0].getType().getStringIndexType() || needsMissingPackage(decls[0].getSourceFile()))) flags.openEnded = true;
       result[key] = sharedSymbol(decls[0], `${name}|${Object.keys(flags)}`,
         () => ({ ...converted, ...flags }) as ApiSymbol);
-      if (converted.kind === 'function' && Node.isVariableDeclaration(decls[0])) {
+      if (callable) {
         for (const member of callableProperties(decls[0])) result[`${name}.${pathSegment(member.name)}`] = member;
       }
     }
@@ -283,13 +286,32 @@ function collectContainerExports(
         }
       } else {
         const build = (): ApiSymbol =>
-          ({ kind: 'namespace', name, symbols: nsSymbols, ...(sameAs === undefined ? {} : { sameAs }), ...(foreign ? { external: true as const } : {}) });
+          ({ kind: 'namespace', name, symbols: nsSymbols, ...(sameAs === undefined ? {} : { sameAs }), ...(foreign ? { external: true as const } : {}),
+            ...(file && hasUnresolvedStar(file) ? { openEnded: true as const } : {}) });
         result[name] = repeats > before ? build() : sharedSymbol(file ?? moduleDecls[0], `${name}|namespace`, build);
       }
     }
   }
 
+  // The checker keeps the name of an export it cannot resolve, however many files and
+  // renames lead to the missing package. Only a star leaves no trace.
+  const module = container.getSymbol()?.compilerSymbol;
+  const checker = container.getProject().getTypeChecker().compilerObject;
+  for (const exported of module ? checker.getExportsOfModule(module) : []) {
+    const name = pathSegment(exported.name);
+    result[name] ??= { kind: 'variable', name, type: { text: 'any' }, unresolved: true };
+  }
   return result;
+}
+
+function hasUnresolvedStar(file: SourceFile, seen = new Set<SourceFile>()): boolean {
+  if (seen.has(file)) return false;
+  seen.add(file);
+  return file.getExportDeclarations().some((link) => {
+    if (!link.isNamespaceExport() || link.getNamespaceExport() || !link.hasModuleSpecifier()) return false;
+    const target = link.getModuleSpecifierSourceFile();
+    return target ? hasUnresolvedStar(target, seen) : !link.getModuleSpecifier()!.getSymbol();
+  });
 }
 
 // Every declaration file of a package is loaded, so an interface also shows what an
@@ -312,6 +334,19 @@ function withoutAugmentations(declarations: Node[]): Node[] {
   const own = all.filter((d) => !augments(d) || roots.some((root) => loadedWith(root).has(d.getSourceFile())));
   // A type that only optional files declare is read from the first of them.
   return own.length > 0 ? own : declarations.filter((d) => d.getSourceFile() === declarations[0].getSourceFile());
+}
+
+// Whether a file, or one it loads, imports from a package that did not resolve. The type
+// of a callable constant can then lack properties in more ways than are worth tracing.
+const missingPackage = new WeakMap<SourceFile, boolean>();
+function needsMissingPackage(file: SourceFile): boolean {
+  let missing = missingPackage.get(file);
+  if (missing === undefined) {
+    missing = [...loadedWith(file)].some((f) => f.getImportStringLiterals().some((spec) =>
+      !spec.getLiteralValue().startsWith('.') && !spec.getSymbol()));
+    missingPackage.set(file, missing);
+  }
+  return missing;
 }
 
 const mainEntries = new WeakMap<Project, { root?: SourceFile; others: SourceFile[] }>();
@@ -1139,6 +1174,6 @@ function convertVariable(name: string, node: Node): ApiVariableSymbol {
     name,
     // EDGE-4: use node as context for getText()
     type: serializeType(node.getType(), node, typeNode),
-    ...(typeNode && typeNode.getKind() !== SyntaxKind.AnyKeyword && node.getType().isAny() ? { unresolved: true as const } : {}),
+    ...(typeNode && typeNode.getKind() !== SyntaxKind.AnyKeyword && node.getType().isAny() ? { openEnded: true as const } : {}),
   };
 }

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Project, ts } from 'ts-morph';
 import { compare, diff, extract } from '../src/index.js';
+import { describeUnusableSnapshot } from '../src/extract/api-snapshot.js';
 import * as npm from '../src/resolve/npm-resolver.js';
 import * as npmCli from '../src/resolve/npm-command.js';
 
@@ -926,6 +927,24 @@ describe('second review', () => {
       .toContainEqual(review);
   });
 
+  it.each([
+    ['a class', 'interface Item { x: string } const Item: { new(): Item };', 'class Item { x: string }', 'const i: lib.api.Item = new lib.api.Item(); i.x;'],
+    ['a namespace', 'interface Item { x: string } const Item: { readonly id: string };', 'interface Item { x: string } namespace Item { const id: string; }', 'const a: lib.api.Item = { x: lib.api.Item.id };'],
+  ])('follows a value inside a merged namespace into %s', async (_, before, after, read) => {
+    const release = (inside: string) => `export declare function api(): void; export declare namespace api { ${inside} }`;
+    const result = await compatible(release(before), release(after), `${lib} ${read}`);
+    expect(result.filter((c) => c.severity === 'major' && c.confidence === 'proven')).toEqual([]);
+  });
+
+  it('asks for review when an index signature takes over a property', async () => {
+    const result = await compatible(
+      'export declare const f: { (): void; x: string };',
+      'export declare const f: (() => void) & Record<string, string>;',
+      `${lib} lib.f(); const s: string = lib.f.x;`,
+    );
+    expect(result).toEqual([expect.objectContaining({ symbolPath: 'f.x', confidence: 'heuristic' })]);
+  });
+
   it('reads what a consumer calls on an export with a quoted name', async () => {
     const tools = (self: string) => `declare const tools: { run(${self}): void }; export { tools as "a.b" };`;
     expect(await oneBreak(tools(''), tools('this: { x: number }'), `${lib} lib['a.b'].run();`))
@@ -957,9 +976,89 @@ describe('second review', () => {
     it('still proves a removal the dependency cannot explain', async () => {
       expect(await changes('export declare const c: { (): void; own: string };', 'export declare const c: string;'))
         .toContainEqual(expect.objectContaining({ symbolPath: 'c.own', confidence: 'proven' }));
+      const callable = (x: string) => ({ 'index.d.ts': `import './gone.js'; export declare const c: { (): void; ${x} };` });
+      expect(await changes(callable('own: string'), callable('')))
+        .toEqual([expect.objectContaining({ symbolPath: 'c.own', confidence: 'proven' })]);
       const files = (x: string) => ({ 'index.d.ts': `export * as m from './m.js'; ${keep}`, 'm.d.ts': `export { x } from 'dep'; ${x}` });
-      expect(await changes({ ...files('export declare const own: string;'), ...dep }, files('')))
-        .toContainEqual(expect.objectContaining({ kind: 'export-removed', symbolPath: 'm.own', confidence: 'proven' }));
+      expect(await changes({ ...files('export declare const own: string;'), ...dep }, { ...files(''), ...dep }))
+        .toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: 'm.own', confidence: 'proven' })]);
+      const root = (x: string) => ({ 'index.d.ts': `export * as m from './m.js'; ${keep} ${x}`, 'm.d.ts': "export { x } from 'dep';" });
+      expect(await changes(root('export declare const x: string;'), root('')))
+        .toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: 'x', confidence: 'proven' })]);
+    });
+
+    it('proves a removal in a module that does not use the dependency', async () => {
+      const files = (x: string) => ({ 'index.d.ts': `import type { Dep } from 'dep'; export * as m from './m.js'; export declare const d: Dep;`, 'm.d.ts': `import './gone.js'; ${keep} ${x}` });
+      expect(await changes(files('export declare const own: string;'), files('')))
+        .toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: 'm.own', confidence: 'proven' })]);
+    });
+
+    it('proves a removal next to a dependency that never resolved', async () => {
+      const files = (x: string) => ({ 'index.d.ts': `export * as m from './m.js'; ${keep}`, 'm.d.ts': `import type { Dep } from 'dep'; export { x } from 'dep'; export declare const d: Dep; ${x}` });
+      expect(await changes(files('export declare const own: string;'), files('')))
+        .toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: 'm.own', confidence: 'proven' })]);
+    });
+
+    it('asks for review of a name that is exported in a form it does not read', async () => {
+      const release = (y: string) => `declare namespace inner { const y: string; } export declare namespace api { ${y} const z: string; }`;
+      expect(await changes(release('const y: string;'), release('export import y = inner.y;')))
+        .toEqual([expect.objectContaining({ symbolPath: 'api.y', confidence: 'heuristic' })]);
+    });
+
+    it('reports a name that resolves again as added', async () => {
+      const files = { 'index.d.ts': `export { x } from 'dep'; ${keep}` };
+      expect(await changes(files, { ...files, ...dep })).toEqual([expect.objectContaining({ kind: 'export-added', symbolPath: 'x', severity: 'minor' })]);
+    });
+
+    it('still proves a type change that names an unresolved export', async () => {
+      const files = (x: string) => ({ 'index.d.ts': `import type { Dep } from 'dep'; export { Dep }; export interface Api { read(): ${x}; }` });
+      expect(await changes(files('Promise<Dep>'), files('Dep[]')))
+        .toContainEqual(expect.objectContaining({ kind: 'return-type-changed', severity: 'major', confidence: 'proven' }));
+    });
+
+    it('cannot compare a package of unresolved names', async () => {
+      expect(describeUnusableSnapshot(await snapshot("export { x } from 'dep';"))).toMatch('opaque');
+    });
+
+    it('reads an ambient module next to an unresolved name', async () => {
+      const release = (x: string) => ({ 'index.d.ts': `export { y } from 'dep'; declare module 'pkg' { export const x: ${x}; }` });
+      expect(await changes(release('string'), release('number')))
+        .toContainEqual(expect.objectContaining({ symbolPath: 'x', severity: 'major' }));
+    });
+
+    it('still finds a name behind a star of its own', async () => {
+      const files = { 'index.d.ts': `export * from './m.js'; ${keep}`, 'm.d.ts': "export * as z from 'dep';" };
+      expect(await changes({ ...files, 'm.d.ts': "export * as z from './inner.js';", 'inner.d.ts': 'export declare const x: string;' }, files))
+        .toEqual([expect.objectContaining({ symbolPath: 'z', confidence: 'heuristic' })]);
+    });
+
+    it.each([
+      ['a name renamed on the way', { 'api.d.ts': 'export declare const foo: string;' },
+        { 'api.d.ts': "export { x as foo } from './inner.js';", 'inner.d.ts': "export { x } from 'dep';" }, 'api.foo'],
+      ['a default assignment', { 'api.d.ts': 'declare const d: string; export default d;' }, { 'api.d.ts': "import d from 'dep'; export default d;" }, 'api.default'],
+      ['a declared namespace', { 'index.d.ts': `import * as x from './api.js'; export declare namespace api { export { x }; } ${keep}`, 'api.d.ts': 'export declare const x: string;' },
+        { 'index.d.ts': `import * as x from 'dep'; export declare namespace api { export { x }; } ${keep}` }, 'api.x'],
+      ['an import that is exported again', { 'index.d.ts': `import * as api from './api.js'; export { api }; ${keep}`, 'api.d.ts': 'export declare const x: string;' },
+        { 'index.d.ts': `import * as api from 'dep'; export { api }; ${keep}` }, 'api'],
+      ['a star behind a star', { 'api.d.ts': 'export declare const x: string;' },
+        { 'api.d.ts': "export * from './a.js';", 'a.d.ts': "export * from './api.js'; export * from './b.js';", 'b.d.ts': "export * from 'dep';" }, 'api.x'],
+      ['a function with members', { 'index.d.ts': `export declare function api(): void; export declare namespace api { const x: string; } ${keep}` },
+        { 'index.d.ts': `export { api } from 'dep'; ${keep}` }, 'api.x'],
+      ['a type and a value inside a function', { 'index.d.ts': `export declare function api(): void; export declare namespace api { interface X { x: string } const X: X; } ${keep}` },
+        { 'index.d.ts': `import { X } from 'dep'; export declare function api(): void; export declare namespace api { export { X }; } ${keep}` }, 'api.typeof X'],
+      ['a type and a value', { 'index.d.ts': `export interface Api { x: string } export declare const Api: Api; ${keep}` },
+        { 'index.d.ts': `export { Api } from 'dep'; ${keep}` }, 'typeof Api'],
+      ['a type in another file', { 'index.d.ts': `import type { Api } from './inner.js'; export declare const api: Api; ${keep}`, 'inner.d.ts': 'export interface Api { (): void; x: string }' },
+        { 'index.d.ts': `import type { Api } from './inner.js'; export declare const api: Api; ${keep}`, 'inner.d.ts': "import type { Dep } from 'dep'; export interface Api extends Dep { (): void }" }, 'api.x'],
+      ['a base interface', { 'index.d.ts': `interface Api { (): void; x: string } export declare const api: Api; ${keep} export {};` },
+        { 'index.d.ts': `import type { Dep } from 'dep'; interface Api extends Dep { (): void } export declare const api: Api; ${keep} export {};` }, 'api.x'],
+      ['a key list', { 'index.d.ts': `export declare const api: (() => void) & Record<'x', string>; ${keep}` },
+        { 'index.d.ts': `import type { Dep } from 'dep'; export declare const api: (() => void) & Record<keyof Dep, string>; ${keep}` }, 'api.x'],
+    ])('asks for review when %s leads there', async (_, before, after, symbolPath) => {
+      const index = { 'index.d.ts': `export * as api from './api.js'; ${keep}` };
+      const result = await changes({ ...index, ...before } as Record<string, string>, { ...index, ...after } as Record<string, string>);
+      expect(result).toContainEqual(expect.objectContaining({ kind: 'export-removed', symbolPath }));
+      expect(result.filter((c) => c.severity === 'major' && c.confidence === 'proven')).toEqual([]);
     });
 
     it('asks for review when the package moves its own code there', async () => {
