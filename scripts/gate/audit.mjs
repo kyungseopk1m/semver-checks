@@ -10,7 +10,8 @@ const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 export function match(tool, target) {
   if (tool.outcome !== 'ok') return 'unanswered';
-  const hits = tool.changes.filter(c => c.symbolPath === target.api && c.kind === target.kind);
+  // The value half of a name that is also a type is listed as `typeof Name`.
+  const hits = tool.changes.filter(c => c.symbolPath.replace(/^typeof /, '') === target.api && c.kind === target.kind);
   const majors = hits.filter(c => c.severity === 'major');
   if (majors.some(c => c.confidence === 'proven')) return 'proven';
   return majors.length ? 'review' : hits.length ? 'nonmajor' : 'absent';

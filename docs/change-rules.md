@@ -125,9 +125,10 @@ A published package is read from the declarations it ships, even when the tarbal
 
 - A name exported as both a type and a value appears as `Foo` for the type and `typeof Foo` for the value.
 - `export * as ns from "./file"` lists the exports of that file under `ns`. A namespace import of another package stays empty.
-- Properties written inline on a callable constant appear as `fn.property`.
-- Declaration files that augment the package with `declare module`, such as `react/canary`, are left out of the types they extend.
-- A change to one declaration is reported once, under the first path that reaches it. Added and removed names are still listed for every entry point.
+- Properties of a callable constant appear as `fn.property`.
+- Declaration files that augment the package with `declare module`, such as `react/canary`, are left out of the types they extend unless the main entry point imports them.
+- A change to one declaration is reported once, under the first path that reaches it. Added and removed names are listed for every entry point, unless one file serves several of them. A local alias such as `export { f, f as g }` counts as a second name.
+- Snapshots read back from JSON no longer record which paths share a declaration. Findings then repeat for each path, and the recommended bump stays the same.
 
 ### Unresolved re-exports
 

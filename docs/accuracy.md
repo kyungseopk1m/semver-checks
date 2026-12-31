@@ -23,7 +23,7 @@ import type { Options } from "tinypool";
 export const file = (options: Options): string => options.filename ?? "";
 ```
 
-**What each alert covered.** The table counts a release as flagged if any API triggers the gate. We also selected one failing API per broken pair and checked both its path and change kind. Strict matched 8 of 13 targets. Including review findings raised that to 12. For example, in Immutable 5.2.0 → 5.2.1, strict failed on the standalone functions `setIn` and `removeIn`. The [consumer](../scripts/gate/fourth/consumers/immutable-path.ts) called `Map.setIn`.
+**What each alert covered.** The table counts a release as flagged if any API triggers the gate. We also selected one failing API per broken pair and checked both its path and change kind. Strict matched 9 of 13 targets. Including review findings raised that to all 13. For example, lightningcss 1.32.0 → 1.33.0 fails strict on other APIs, while the kind change of `Rotate` that breaks our program is a review finding.
 
 **Separate follow-up.** For 0.18.0 we wrote a new program for each of the 22 alerts on passing pairs. These programs are outside the published suite and the benchmark commands cannot reproduce this follow-up. The new programs reproduced failures on 13 of the 14 strict alerts and two of the eight remaining review alerts. Some programs implemented public interfaces or read values the original examples never used. The table retains the original labels. Selecting examples after seeing alerts would bias the estimate.
 
@@ -51,7 +51,7 @@ The [first run of the third suite](../scripts/gate/third/baseline.json) returned
 | --- | --- |
 | Runtime behavior | The analyzer reads TypeScript types. It cannot detect a change in side effects or returned values when the declarations stay the same. |
 | Missing dependencies | Unresolved imports can hide changes. A dependency resolved on just one side can produce a review warning. Check both installations and stderr. |
-| Entry points | The analyzer selects one declaration per entry. A package can expose different ESM, CommonJS or compiler-specific types. A package that ships separate `.d.ts` and `.d.mts` files reports a change once for each. |
+| Entry points | The analyzer selects one declaration per entry. A package can expose different ESM, CommonJS or compiler-specific types. A package that ships separate `.d.ts` and `.d.mts` files reports a change once for each. New names that `declare module` adds to the entry file from another file are not listed. |
 | Complex types | Equivalent type rewrites can trigger review. Changes to a private type that an export mentions by name, to `export import` aliases, deeply recursive types or truncated type guards can go undetected. |
 | Classes and overloads | Changes to protected member types, source method overload order or constructors inherited through generic and mixin bases can be missed. |
 | Inference | The analyzer tests a limited set of calls and type arguments. Different arguments or compiler settings can lead to different results. |

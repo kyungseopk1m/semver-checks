@@ -73,6 +73,7 @@ test('only the exact public path and change kind count for a consumer', () => {
   assert.equal(match(tool, target), 'review');
   tool.changes.push(hit);
   assert.equal(match(tool, target), 'proven');
+  assert.equal(match({ ...tool, changes: tool.changes.map(c => ({ ...c, symbolPath: `typeof ${c.symbolPath}` })) }, target), 'proven');
   assert.equal(match({ outcome: 'timeout' }, target), 'unanswered');
 });
 
