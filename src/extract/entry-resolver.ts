@@ -125,6 +125,9 @@ function typesCandidatesFromExportsValue(
   // declaration files of the *same* extension, the ESM surface stays the one
   // analyzed rather than silently flipping to CJS.
   const PRIORITY_CONDS = ['import', 'require', 'node', 'node-addons', 'browser', 'module', 'default'];
+  // The conditions the compiler applies to an `import`. What sits behind another one is
+  // only substituted when these lead nowhere.
+  const APPLIED_CONDS = ['import', 'node', 'default'];
   const out: string[] = [];
   const leading: string[] = [];
   // Substituted candidates stay in their own list so they can rank below every
@@ -132,6 +135,12 @@ function typesCandidatesFromExportsValue(
   // root that declares a `.d.cts` onto a `.d.ts` substituted from its `import`
   // target, since the declaration-first sort runs across whatever list it is given.
   const substituted: string[] = [];
+  const notApplied: string[] = [];
+  const visitCondition = (cond: string, v: unknown): void => {
+    const start = substituted.length;
+    visit(v);
+    if (!APPLIED_CONDS.includes(cond)) notApplied.push(...substituted.splice(start));
+  };
   const visit = (v: unknown): void => {
     if (typeof v === 'string') {
       if (isDtsPath(v)) out.push(v);
@@ -168,10 +177,10 @@ function typesCandidatesFromExportsValue(
           if (leads) leading.push(...out.splice(0));
         }
       }
-      for (const cond of PRIORITY_CONDS) if (obj[cond] !== undefined) visit(obj[cond]);
+      for (const cond of PRIORITY_CONDS) if (obj[cond] !== undefined) visitCondition(cond, obj[cond]);
       for (const [k, cv] of Object.entries(obj)) {
         if (k === 'types' || k.startsWith('types@') || PRIORITY_CONDS.includes(k)) continue;
-        visit(cv);
+        visitCondition(k, cv);
       }
     }
   };
@@ -182,7 +191,7 @@ function typesCandidatesFromExportsValue(
     deduped([...paths.filter((p) => p.endsWith('.d.ts')), ...paths.filter((p) => !p.endsWith('.d.ts'))]);
   // With runtime-only conditions, preserve import before require. A
   // substituted .d.ts can be a CJS export assignment with no ESM names.
-  return { declared: [...deduped(leading), ...dedupedDtsFirst(out)], substituted: deduped(substituted) };
+  return { declared: [...deduped(leading), ...dedupedDtsFirst(out)], substituted: deduped([...substituted, ...notApplied]) };
 }
 
 // Resolve one or more entry source files keyed by export subpath ('.' for root).
@@ -307,7 +316,7 @@ export function resolveEntries(
     // Source layout (working tree): map the declared path back to its source.
     // A published package answers with the declared path itself.
     const fromSource = published
-      ? resolveDeclared(rootCandidates)
+      ? resolveDeclared(dtsFirst(gathered), rootExports.substituted)
       : resolveMappedSource(project, projectPath, rootCandidates, published);
     if (fromSource) return { '.': fromSource };
   } catch {}

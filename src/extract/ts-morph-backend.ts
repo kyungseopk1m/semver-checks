@@ -5,7 +5,7 @@ import { probeCalls } from './call-probes.js';
 import { finishCallbackReads, withParameterReads } from './parameter-reads.js';
 import { probeConstraints } from './constraint-probes.js';
 import { Project, Type, Node, SyntaxKind, DiagnosticCategory, ts } from 'ts-morph';
-import type { SourceFile, ModuleDeclaration, ClassDeclaration, InterfaceDeclaration } from 'ts-morph';
+import type { SourceFile, ModuleDeclaration, ClassDeclaration, InterfaceDeclaration, Symbol as MorphSymbol } from 'ts-morph';
 import path from 'path';
 import fs from 'fs';
 import { resolveEntries } from './entry-resolver.js';
@@ -81,10 +81,12 @@ export function extractFromPath(projectPath: string, entry?: string | string[], 
 
   const entryFiles = resolveEntries(project, projectPath, entry, published);
   const entrypoints: Record<string, Record<string, ApiSymbol>> = {};
-  loopWalks = 0;
-  mainEntries.set(project, entryFiles['.'] ? [entryFiles['.']] : Object.values(entryFiles));
+  mainEntries.set(project, { root: entryFiles['.'], others: Object.values(entryFiles) });
+  const byFile = new Map<SourceFile, Record<string, ApiSymbol>>();
   for (const [subpath, file] of Object.entries(entryFiles)) {
-    const own = collectFileExports(file);
+    listedAt = new Map();
+    const own = byFile.get(file) ?? collectFileExports(file);
+    byFile.set(file, own);
     entrypoints[subpath] = Object.keys(own).length > 0 ? own : collectAmbientModuleExports(project, file, projectPath);
   }
 
@@ -165,39 +167,35 @@ function sharedSymbol<T extends ApiSymbol | null>(node: Node, key: string, build
   return built;
 }
 
-// Files that re-export each other as namespaces are followed until the walk closes the
-// loop, where the namespace is marked `truncated`. What a walk cut short depends on
-// where it started, so only a complete result is reused.
-// shortcut: the paths through such a loop grow factorially, so after MAX_LOOP_WALKS cut
-// results are reused as well and the entry order can show. Raise it if that is ever hit.
-const MAX_LOOP_WALKS = 500;
-const fileExports = new WeakMap<SourceFile, { symbols: Record<string, ApiSymbol>; complete: boolean }>();
-let cuts = 0;
-let loopWalks = 0;
-function collectFileExports(file: SourceFile, enclosing: Set<Node> = new Set()): Record<string, ApiSymbol> {
+// Files that re-export each other as namespaces have no end to follow, so one is listed
+// once per entry point and every repeat points to that listing with `sameAs`. Only a
+// file that leads to no repeat reads the same everywhere and is kept between entries.
+const fileExports = new WeakMap<SourceFile, Record<string, ApiSymbol>>();
+let listedAt = new Map<SourceFile, string>();
+let repeats = 0;
+function collectFileExports(file: SourceFile, enclosing: Map<Node, string> = new Map(), at = ''): Record<string, ApiSymbol> {
   const known = fileExports.get(file);
-  if (known) {
-    if (!known.complete) cuts++;
-    return known.symbols;
-  }
-  const before = cuts;
-  const symbols = collectContainerExports(file, enclosing);
-  const complete = cuts === before;
-  if (complete || ++loopWalks > MAX_LOOP_WALKS) fileExports.set(file, { symbols, complete });
+  if (known) return known;
+  const before = repeats;
+  const symbols = collectContainerExports(file, enclosing, at);
+  if (repeats === before) fileExports.set(file, symbols);
+  else listedAt.set(file, at);
   return symbols;
 }
 
 // Collect exported declarations from a source file OR a namespace/module body.
 // Both expose getExportedDeclarations(), so namespace bodies are handled by the
 // same logic recursively (see the namespace-side branch below).
-// `enclosing` holds the declarations on the current recursion path. A namespace can
+// `enclosing` holds the declarations on the current recursion path, each with the path
+// of names that leads to it, and `at` is the one of this container. A namespace can
 // list itself among its exports (`namespace foo { export { foo as default, foo } }`
 // merged with `function foo`), and walking into it again would never end. Only the
 // path is tracked, not every namespace seen, so the same namespace reached under
 // two different names still gets its members listed under both.
 function collectContainerExports(
   container: SourceFile | ModuleDeclaration,
-  enclosing: Set<Node> = new Set(),
+  enclosing: Map<Node, string> = new Map(),
+  at = '',
 ): Record<string, ApiSymbol> {
   const result: Record<string, ApiSymbol> = {};
 
@@ -225,7 +223,7 @@ function collectContainerExports(
     for (const [key, decls] of halves) {
       const converted = decls.length > 0 ? sharedSymbol(decls[0], name, () => convertValue(name, decls)) : null;
       if (!converted) continue;
-      const flags: { typeOnly?: true; valueExport?: true } = {};
+      const flags: { typeOnly?: true; valueExport?: true; dependencyProperties?: string[] } = {};
       if (
         (converted.kind === 'interface' || converted.kind === 'type-alias') &&
         declarations.every(
@@ -244,36 +242,37 @@ function collectContainerExports(
         if (value) flags.valueExport = true;
         else if (value === false && converted.kind === 'class') flags.typeOnly = true;
       }
-      result[key] = sharedSymbol(decls[0], `${name}|${Object.keys(flags)}`,
-        () => ({ ...converted, ...flags }) as ApiSymbol);
-
       // `const f: { (x: string): void; version: string }` is read as a function, so
       // its properties are listed the way a merged namespace lists its members.
-      if (converted.kind === 'function' && Node.isVariableDeclaration(decls[0])) {
-        for (const member of callableProperties(decls[0])) result[`${name}.${member.name}`] = member;
-      }
+      const members = converted.kind === 'function' && Node.isVariableDeclaration(decls[0])
+        ? callableProperties(decls[0]) : undefined;
+      if (members?.external.length) flags.dependencyProperties = members.external;
+      result[key] = sharedSymbol(decls[0], `${name}|${Object.keys(flags)}`,
+        () => ({ ...converted, ...flags }) as ApiSymbol);
+      for (const member of members?.own ?? []) result[`${name}.${member.name}`] = member;
     }
 
     // Namespace side: recurse into each namespace body.
     if (moduleDecls.length > 0) {
       const nsSymbols: Record<string, ApiSymbol> = {};
-      const before = cuts;
+      const before = repeats;
       // Every block of a namespace merged across several `declare namespace`
       // blocks is the same container, so all of them go on the path at once.
       const onPath = [container, ...(container.getSymbol()?.getDeclarations() ?? [])].filter((d) => !enclosing.has(d));
-      for (const d of onPath) enclosing.add(d);
+      for (const d of onPath) enclosing.set(d, at);
       // A `declare module` block augmenting a file is already merged into its exports.
       const file = moduleDecls.find((d) => Node.isSourceFile(d)) as SourceFile | undefined;
       // Another package's module is that package's surface, not this one's.
       const foreign = file?.isInNodeModules() && !container.getSourceFile().isInNodeModules();
-      for (const md of file ? (foreign ? [] : [file]) : moduleDecls) {
-        if (enclosing.has(md)) continue;
+      const looped = moduleDecls.find((d) => enclosing.has(d));
+      const sameAs = looped ? enclosing.get(looped) : file && listedAt.get(file);
+      const path = at ? `${at}.${name}` : name;
+      if (sameAs !== undefined) repeats++;
+      else for (const md of file ? (foreign ? [] : [file]) : moduleDecls) {
         Object.assign(nsSymbols, Node.isSourceFile(md)
-          ? collectFileExports(md, enclosing)
-          : collectContainerExports(md, enclosing));
+          ? collectFileExports(md, enclosing, path)
+          : collectContainerExports(md, enclosing, path));
       }
-      const cut = moduleDecls.some((d) => enclosing.has(d));
-      if (cut) cuts++;
       for (const d of onPath) enclosing.delete(d);
       if (name in result) {
         // Merged with a value (function/class/...): flatten namespace members as
@@ -283,8 +282,8 @@ function collectContainerExports(
         }
       } else {
         const build = (): ApiSymbol =>
-          ({ kind: 'namespace', name, symbols: nsSymbols, ...(cut ? { truncated: true as const } : {}) });
-        result[name] = cuts > before ? build() : sharedSymbol(file ?? moduleDecls[0], `${name}|namespace`, build);
+          ({ kind: 'namespace', name, symbols: nsSymbols, ...(sameAs === undefined ? {} : { sameAs }) });
+        result[name] = repeats > before ? build() : sharedSymbol(file ?? moduleDecls[0], `${name}|namespace`, build);
       }
     }
   }
@@ -304,14 +303,17 @@ function withoutAugmentations(declarations: Node[]): Node[] {
   const merged = extendable?.getType().getSymbol()?.getDeclarations().filter((d) => !declarations.includes(d) && augments(d)) ?? [];
   const all = [...declarations, ...merged];
   if (!all.some(augments)) return all;
-  const roots = [...(mainEntries.get(all[0].getProject()) ?? []), ...all.filter((d) => !augments(d)).map((d) => d.getSourceFile())];
+  const declaring = all.filter((d) => !augments(d)).map((d) => d.getSourceFile());
+  const { root, others } = mainEntries.get(all[0].getProject()) ?? { others: [] };
+  // Without a root entry point, only one that leads to the type can extend it.
+  const leading = root ? [root] : others.filter((e) => !declaring.length || declaring.some((f) => loadedWith(e).has(f)));
+  const roots = [...leading, ...declaring];
   const own = all.filter((d) => !augments(d) || roots.some((root) => loadedWith(root).has(d.getSourceFile())));
   // A type that only optional files declare is read from the first of them.
   return own.length > 0 ? own : declarations.filter((d) => d.getSourceFile() === declarations[0].getSourceFile());
 }
 
-// The root entry point, or all of them for a package without one.
-const mainEntries = new WeakMap<Project, SourceFile[]>();
+const mainEntries = new WeakMap<Project, { root?: SourceFile; others: SourceFile[] }>();
 const loadedFiles = new WeakMap<SourceFile, Set<SourceFile>>();
 function loadedWith(root: SourceFile): Set<SourceFile> {
   let loaded = loadedFiles.get(root);
@@ -389,19 +391,25 @@ function mergeInterfaceBlocks<T extends ApiInterfaceSymbol | ApiClassSymbol>(tar
   return merged;
 }
 
-function callableProperties(node: Node): ApiSymbol[] {
-  // Members of a named type are listed too: moving an inline type into an alias, an
-  // interface or a class must not look like a removal. Those of a dependency are left
-  // out, because a comparison can find it installed on one side only.
-  const own = node.getType().getProperties().filter((p) =>
-    !/^(?:__@|#)/.test(p.getName()) && p.getDeclarations().length > 0 && !p.getDeclarations().some((d) =>
-      d.getSourceFile().isInNodeModules() || ts.getCombinedModifierFlags(d.compilerNode as ts.Declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)));
-  return own.map((p): ApiSymbol => {
+// Symbol IDs are local to a compiler run, and `#x` is only readable inside its class.
+// A string key can start with `#` too, so the declaration decides.
+function isHidden(p: MorphSymbol): boolean {
+  return p.getName().startsWith('__@') || p.getDeclarations().some((d) => d.getFirstChildByKind(SyntaxKind.PrivateIdentifier));
+}
+
+function callableProperties(node: Node): { own: ApiSymbol[]; external: string[] } {
+  // Members of a named or mapped type are listed too: moving an inline type into an
+  // alias, an interface or a class must not look like a removal.
+  const visible = node.getType().getProperties().filter((p) => !isHidden(p) && !p.getDeclarations().some((d) =>
+    ts.getCombinedModifierFlags(d.compilerNode as ts.Declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)));
+  const fromDependency = (p: MorphSymbol) => p.getDeclarations().some((d) => d.getSourceFile().isInNodeModules());
+  const external = visible.filter(fromDependency).map((p) => p.getName());
+  const own = visible.filter((p) => !fromDependency(p)).map((p): ApiSymbol => {
     const name = p.getName();
     return sharedSymbol<ApiSymbol>(node, `${name}|property`, () => {
       const propType = p.getTypeAtLocation(node);
       const declaration = p.getValueDeclaration() as { getTypeNode?: () => Node | undefined } | undefined;
-      const isReadonly = p.getDeclarations().every((d) =>
+      const isReadonly = p.getDeclarations().length > 0 && p.getDeclarations().every((d) =>
         ts.getCombinedModifierFlags(d.compilerNode as ts.Declaration) & ts.ModifierFlags.Readonly);
       const flags = { ...(isReadonly ? { isReadonly: true as const } : {}), valueExport: true as const };
       return propType.getCallSignatures().length > 0
@@ -409,6 +417,7 @@ function callableProperties(node: Node): ApiSymbol[] {
         : { kind: 'variable', name, type: serializeType(propType, node, declaration?.getTypeNode?.()), ...flags };
     });
   });
+  return { own, external };
 }
 
 // Walks the export path of `name` link by link and answers false at the first
@@ -881,17 +890,17 @@ function hasHeritageClause(node: ClassDeclaration): boolean {
 
 // Names a subclass must implement and names only a subclass can use, inherited ones
 // included. Unknown when a base did not resolve, because its members are missing.
-function subclassContract(node: ClassDeclaration): Pick<ApiClassSymbol, 'abstractMembers' | 'protectedMembers'> {
+function subclassContract(node: ClassDeclaration): Pick<ApiClassSymbol, 'abstractMembers' | 'protectedMembers' | 'protectedStaticMembers'> {
   const base = node.getExtends()?.getType();
   if (base?.isAny() || base?.isUnknown()) return {};
   const named = (type: Type | undefined, flag: ts.ModifierFlags) => (type?.getProperties() ?? [])
-    .filter((p) => !/^(?:__@|#)/.test(p.getName()) &&
+    .filter((p) => !isHidden(p) &&
       p.getDeclarations().some((d) => ts.getCombinedModifierFlags(d.compilerNode as ts.Declaration) & flag))
     .map((p) => p.getName()).sort();
-  const statics = named(node.getSymbol()?.getTypeAtLocation(node), ts.ModifierFlags.Protected);
   return {
     abstractMembers: named(node.getType(), ts.ModifierFlags.Abstract),
-    protectedMembers: [...named(node.getType(), ts.ModifierFlags.Protected), ...statics.map((s) => `static ${s}`)],
+    protectedMembers: named(node.getType(), ts.ModifierFlags.Protected),
+    protectedStaticMembers: named(node.getSymbol()?.getTypeAtLocation(node), ts.ModifierFlags.Protected),
   };
 }
 
@@ -910,9 +919,7 @@ function inheritedPublicMembers(node: ClassDeclaration | InterfaceDeclaration): 
         return !(flags & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected | ts.ModifierFlags.Static)) &&
           !decl.getFirstChildByKind(SyntaxKind.PrivateIdentifier);
       });
-      const named = member.getDeclarations().find((d) =>
-        Node.isPropertyNamed(d) || Node.isPropertySignature(d) || Node.isMethodSignature(d));
-      if (visible) names.add(named ? memberName(named as unknown as Parameters<typeof memberName>[0]) : name);
+      if (visible) names.add(name);
     }
   }
   return [...names].sort();

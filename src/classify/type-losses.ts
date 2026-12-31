@@ -14,7 +14,6 @@ export interface TypeLoss {
 
 const MAX_DEPTH = 6;
 const MAX_MEMBERS = 512;
-const MAX_ARGUMENTS = 32;
 const ANONYMOUS = new Set(['__type', '__object', '__function']);
 
 // `input` marks a position the consumer supplies (a parameter): it never reads the
@@ -48,16 +47,21 @@ export function findTypeLoss(
     return types.every((m) => m.flags & ts.TypeFlags.Unit) ? types : undefined;
   };
 
+  function restOf(call: ts.Signature): ts.Type | undefined {
+    const last = call.parameters[call.parameters.length - 1];
+    const declaration = last?.valueDeclaration;
+    return declaration && ts.isParameter(declaration) && declaration.dotDotDotToken ? typeOf(last) : undefined;
+  }
+  // One past the last parameter, where a rest parameter still accepts an argument.
+  const positions = (...calls: ts.Signature[]): number => 1 + Math.max(...calls.map((call) => call.parameters.length));
+
   // The types accepted at one argument position, one per member of a rest parameter
   // that is a union of tuples: empty when the signature takes no argument there, `null`
   // when a generic rest parameter or the open part of a tuple leaves it undecided.
   function argumentsAt(call: ts.Signature, i: number): ts.Type[] | null {
     const last = call.parameters.length - 1;
-    const declaration = call.parameters[last]?.valueDeclaration;
-    if (!declaration || !ts.isParameter(declaration) || !declaration.dotDotDotToken || i < last) {
-      return call.parameters[i] ? [typeOf(call.parameters[i])] : [];
-    }
-    const rest = typeOf(call.parameters[last]);
+    const rest = restOf(call);
+    if (!rest || i < last) return call.parameters[i] ? [typeOf(call.parameters[i])] : [];
     const accepted: ts.Type[] = [];
     for (const list of rest.isUnion() ? rest.types : [rest]) {
       const args = checker.isArrayType(list) || checker.isTupleType(list) ? checker.getTypeArguments(list as ts.TypeReference) : null;
@@ -167,7 +171,7 @@ export function findTypeLoss(
     const [oldCall, ...oldRest] = b.getCallSignatures();
     const [newCall, ...newRest] = a.getCallSignatures();
     if (oldCall && newCall && !oldRest.length && !newRest.length && !oldCall.typeParameters && !newCall.typeParameters) {
-      for (let i = 0; i < MAX_ARGUMENTS; i++) {
+      for (let i = 0; i < positions(oldCall, newCall); i++) {
         const oldParams = argumentsAt(oldCall, i);
         const newParams = argumentsAt(newCall, i);
         if (!oldParams?.length || !newParams) break;
@@ -191,7 +195,13 @@ export function findTypeLoss(
     const [newCall, ...newRest] = a.getCallSignatures();
     if (!oldCall || !newCall || oldRest.length || newRest.length) return undefined;
     if (oldCall.typeParameters || newCall.typeParameters) return undefined;
-    for (let i = 0; i < MAX_ARGUMENTS; i++) {
+    // Position by position, a lost combination such as `[string, number]` does not show.
+    const [oldList, newList] = [restOf(oldCall), restOf(newCall)];
+    if (oldList && newList && oldCall.parameters.length === newCall.parameters.length &&
+        !(oldList.flags & ts.TypeFlags.Instantiable) && !checker.isTypeAssignableTo(oldList, newList)) {
+      return checker.typeToString(oldList);
+    }
+    for (let i = 0; i < positions(oldCall, newCall); i++) {
       const before = argumentsAt(oldCall, i);
       const after = argumentsAt(newCall, i);
       if (!before?.length || !after?.length) return undefined;

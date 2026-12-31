@@ -5,7 +5,7 @@ import { buildTypeParamRenameMap, combineRenames, renameTypeText } from './type-
 import { alignSignatures, demoteShadowedRequiredParam } from './overloads.js';
 import {
   type BaseLookups, heritageBaseName, droppedBaseLosesMembers, memberDeclaredByBases,
-  heritageComparisonKey, heritageDisplay, movedOntoABase, namesAnUnresolvedBase, classHeritageChange,
+  heritageComparisonKey, heritageDisplay, movedOntoABase, namesAnUnresolvedBase, classHeritageChange, plainName,
 } from './heritage.js';
 import type { ApiSnapshot, ApiSymbol, ApiFunctionSymbol, ApiInterfaceSymbol, ApiInterfaceProperty, ApiInterfaceMethod, ApiEnumSymbol, ApiClassSymbol, ApiTypeAliasSymbol, ApiVariableSymbol, ApiNamespaceSymbol, ApiTypeParameter, ApiFunctionSignature, ApiIndexSignature } from '../extract/api-snapshot.js';
 import type { ApiChange, Confidence } from '../types.js';
@@ -169,6 +169,34 @@ let directPairs = new Map<ApiSymbol | undefined, Set<ApiSymbol | undefined>>();
 // prove what a narrower one could only flag.
 let reportedFor = new WeakMap<ApiSymbol, WeakMap<ApiSymbol, Set<string>>>();
 
+// The members behind each `sameAs`, and the pairs of namespaces compared so far: a loop
+// between modules ends at the first pair it meets again.
+let loopListings = new WeakMap<ApiSymbol, Record<string, ApiSymbol>>();
+let comparedNamespaces = new WeakMap<object, WeakSet<object>>();
+
+function linkLoops(entry: Record<string, ApiSymbol>): void {
+  const find = (symbols: Record<string, ApiSymbol>, at: string): Record<string, ApiSymbol> | undefined => {
+    if (!at) return symbols;
+    for (const [name, symbol] of Object.entries(symbols)) {
+      if (symbol.kind !== 'namespace' || !(at === name || at.startsWith(`${name}.`))) continue;
+      return find(symbol.symbols, at.slice(name.length + 1));
+    }
+    return undefined;
+  };
+  const seen = new Set<object>();
+  const visit = (symbols: Record<string, ApiSymbol>): void => {
+    if (seen.has(symbols)) return;
+    seen.add(symbols);
+    for (const symbol of Object.values(symbols)) {
+      if (symbol.kind !== 'namespace') continue;
+      const listing = symbol.sameAs === undefined ? undefined : find(entry, symbol.sameAs);
+      if (listing) loopListings.set(symbol, listing);
+      visit(symbol.symbols);
+    }
+  };
+  visit(entry);
+}
+
 function dropReported(before: ApiSymbol, after: ApiSymbol, symbolPath: string, changes: ApiChange[]): ApiChange[] {
   const byNew = reportedFor.get(before) ?? new WeakMap<ApiSymbol, Set<string>>();
   reportedFor.set(before, byNew);
@@ -221,8 +249,12 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
 
   directPairs = new Map();
   reportedFor = new WeakMap();
+  loopListings = new WeakMap();
+  comparedNamespaces = new WeakMap();
   for (const subpath of Object.keys(oldEntries)) {
     if (!newEntries[subpath]) continue;
+    linkLoops(oldEntries[subpath]);
+    linkLoops(newEntries[subpath]);
     const [before, after] = alignTypeAndValue(oldEntries[subpath], newEntries[subpath]);
     for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
       if (!directPairs.has(before[name])) directPairs.set(before[name], new Set());
@@ -314,6 +346,9 @@ function classifySymbolMap(
   for (const name of Object.keys(oldSymbols)) {
     if (!newSymbols[name] && !repeated(name)) {
       const dependency = unresolvedOrigin?.(name);
+      const dot = name.lastIndexOf('.');
+      const owner = newSymbols[name.slice(0, dot)] ?? newSymbols[`typeof ${name.slice(0, dot)}`];
+      const moved = owner?.kind === 'function' && owner.dependencyProperties?.includes(name.slice(dot + 1));
       changes.push({
         kind: 'export-removed',
         severity: 'major',
@@ -321,6 +356,9 @@ function classifySymbolMap(
         ...(dependency ? {
           confidence: 'heuristic' as const,
           message: `Cannot confirm export '${prefix + name}' because '${dependency}' did not resolve`,
+        } : moved ? {
+          confidence: 'heuristic' as const,
+          message: `Property '${prefix + name}' now comes from a dependency and was not compared`,
         } : { message: `Export '${prefix + name}' was removed` }),
         oldValue: oldSymbols[name].kind,
       });
@@ -581,15 +619,12 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       return classifyVariableChanges(name, oldSym as ApiVariableSymbol, newSym as ApiVariableSymbol);
     case 'namespace': {
       const next = newSym as ApiNamespaceSymbol;
-      if (oldSym.truncated && next.truncated) return [];
-      // One side closes a loop here, so its members are listed further up and not compared.
-      if (oldSym.truncated || next.truncated) {
-        return [{
-          kind: 'export-removed', severity: 'major', symbolPath: name, confidence: 'heuristic',
-          message: `Namespace '${name}' ${next.truncated ? 'now' : 'no longer'} repeats a module that contains it`,
-        }];
-      }
-      return classifySymbolMap(oldSym.symbols, next.symbols, `${name}.`, undefined, true);
+      const [from, to] = [oldSym, next].map((n) => (n.sameAs === undefined ? n.symbols : loopListings.get(n)));
+      if (!from || !to) return [];
+      const repeats = oldSym.sameAs !== undefined || next.sameAs !== undefined;
+      if (repeats && comparedNamespaces.get(from)?.has(to)) return [];
+      comparedNamespaces.set(from, (comparedNamespaces.get(from) ?? new WeakSet()).add(to));
+      return classifySymbolMap(from, to, `${name}.`, undefined, true);
     }
     default:
       return [];
@@ -1213,16 +1248,17 @@ function classifySignatureLists(
   return changes;
 }
 
-// A member that left its interface for a base the package does not export under a
+// A member that left its interface or class for a base the package does not export under a
 // name of its own, or came from one. Consumers still see it, but its type there is
 // not in the snapshot, so the finding asks for review.
 function gradeMovedMembers(
-  name: string, changes: ApiChange[], oldIf: ApiInterfaceSymbol, newIf: ApiInterfaceSymbol,
+  name: string, changes: ApiChange[],
+  oldIf: ApiInterfaceSymbol | ApiClassSymbol, newIf: ApiInterfaceSymbol | ApiClassSymbol,
 ): ApiChange[] {
   return changes.map((change) => {
     const side = /^(?:property|interface-method)-removed$/.test(change.kind) ? newIf
-      : /^required-(?:property|interface-method)-added$/.test(change.kind) ? oldIf : undefined;
-    if (!side?.inheritedMembers?.includes(change.symbolPath.slice(name.length + 1))) return change;
+      : /^required-(?:property|interface-method|class-property)-added$/.test(change.kind) ? oldIf : undefined;
+    if (!side?.inheritedMembers?.includes(plainName(change.symbolPath.slice(name.length + 1)))) return change;
     return { ...change, message: `${change.message} (${side === newIf ? 'now' : 'previously'} inherited from a base)`, confidence: 'heuristic' };
   });
 }
@@ -1588,7 +1624,8 @@ function classifyInterfaceChanges(
       if (newBases.has(h)) return false;
       if (newBaseNames.has(heritageBaseName(h))) return true;
       if (!bases?.old(heritageBaseName(h)) && oldIf.inheritedMembers && (newIf.inheritedMembers || !newIf.heritage?.length)) {
-        return oldIf.inheritedMembers.some((m) => !stillProvided(m) && !newIf.inheritedMembers?.includes(m));
+        const own = new Set([...newProps.keys(), ...newMethods.keys()].map(plainName));
+        return oldIf.inheritedMembers.some((m) => !own.has(m) && !stillProvided(m) && !newIf.inheritedMembers?.includes(m));
       }
       return droppedBaseLosesMembers(h, bases?.old, stillProvided);
     });
@@ -2114,16 +2151,18 @@ function classifyClassChanges(
       confidence: extendable ? 'proven' : 'heuristic',
     });
   }
-  if (newCls.protectedMembers) {
+  for (const isStatic of [false, true]) {
+    const visible = (cls: ApiClassSymbol) => (isStatic ? cls.protectedStaticMembers : cls.protectedMembers);
+    if (!visible(newCls)) continue;
     const available = new Set([
-      ...newCls.protectedMembers, ...(newCls.inheritedMembers ?? []),
-      ...[...newCls.properties, ...newCls.methods].map((m) => (m.isStatic ? `static ${m.name}` : m.name)),
+      ...visible(newCls)!, ...(isStatic ? [] : newCls.inheritedMembers ?? []),
+      ...[...newCls.properties, ...newCls.methods].filter((m) => m.isStatic === isStatic).map((m) => plainName(m.name)),
     ]);
-    for (const member of oldCls.protectedMembers ?? []) {
+    for (const member of visible(oldCls) ?? []) {
       if (available.has(member)) continue;
       changes.push({
-        kind: 'class-property-removed', severity: 'major', symbolPath: `${name}.${member.replace(/^static /, '')}`,
-        message: `Protected member '${member}' is no longer available to subclasses of '${name}'`,
+        kind: 'class-property-removed', severity: 'major', symbolPath: `${name}.${member}`,
+        message: `Protected ${isStatic ? 'static ' : ''}member '${member}' is no longer available to subclasses of '${name}'`,
         // Many packages do not count protected members as public API.
         confidence: 'heuristic',
       });
@@ -2271,7 +2310,7 @@ function classifyClassChanges(
   // Generic param changes
   changes.push(...classifyTypeParamChanges(name, oldCls.typeParameters, newCls.typeParameters, 'class'));
 
-  return changes;
+  return gradeMovedMembers(name, changes, oldCls, newCls);
 }
 
 // Synthesize an interface view of a bare object-literal type alias so its

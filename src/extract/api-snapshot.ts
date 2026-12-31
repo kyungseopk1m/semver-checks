@@ -50,6 +50,9 @@ export interface ApiFunctionSymbol {
   signatures: ApiFunctionSignature[];
   // A readonly property of a callable constant.
   isReadonly?: true;
+  // Properties a callable constant gets from a dependency's types. They are not listed,
+  // because a comparison can find the dependency installed on one side only.
+  dependencyProperties?: string[];
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }
@@ -232,9 +235,9 @@ export interface ApiClassSymbol {
   // Names a subclass has to implement, inherited ones included. Like the list
   // below, absent for older snapshots and when a base did not resolve.
   abstractMembers?: string[];
-  // Names visible to subclasses only, inherited ones included. A static one is written
-  // `static name`.
+  // Names visible to subclasses only, inherited ones included.
   protectedMembers?: string[];
+  protectedStaticMembers?: string[];
 }
 
 export interface ApiVariableSymbol {
@@ -253,9 +256,9 @@ export interface ApiNamespaceSymbol {
   kind: 'namespace';
   name: string;
   symbols: Record<string, ApiSymbol>;
-  // The namespace contains itself and was not followed again. Its members are listed
-  // where the loop was entered, so an empty map here is not an empty namespace.
-  truncated?: true;
+  // Files that re-export each other as namespaces are listed once per entry point. A
+  // repeat has an empty map and names the path of the listing, '' for the entry itself.
+  sameAs?: string;
 }
 
 export type ApiSymbol =

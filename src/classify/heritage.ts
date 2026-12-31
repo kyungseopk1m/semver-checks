@@ -21,6 +21,10 @@ type BaseLookup = (name: string) => BaseDeclaration | undefined;
 // The members a base contributes to something that extends it. A class contributes
 // its instance members only: statics live on the constructor object and are not
 // inherited into the instance type an interface extending it gets.
+// An inherited name is stored as the compiler knows it, an own one as it is written:
+// `x-id` against `"x-id"` or `['x-id']`.
+export const plainName = (name: string): string => name.replace(/^\[?(["'])(.*)\1\]?$/, '$2');
+
 function baseMemberNames(base: BaseDeclaration): string[] {
   if (base.kind === 'interface') return [...base.properties.map((p) => p.name), ...base.methods.map((m) => m.name)];
   return [
@@ -170,8 +174,8 @@ export function classHeritageChange(
   }
 
   const known = !after.heritage.length || after.inheritedMembers !== undefined;
-  const available = new Set([...baseMemberNames(after), ...(after.inheritedMembers ?? [])]);
-  const lost = known ? before.inheritedMembers?.filter((key) => !available.has(key)) : undefined;
+  const available = new Set([...baseMemberNames(after), ...(after.inheritedMembers ?? [])].map(plainName));
+  const lost = known ? before.inheritedMembers?.filter((key) => !available.has(plainName(key))) : undefined;
   const sample = lost?.slice(0, 8).join(', ');
   const remaining = lost && lost.length > 8 ? ` (+${lost.length - 8} more)` : '';
   const proven = !!lost?.length && after.hasIndexSignature === false &&
