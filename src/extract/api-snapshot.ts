@@ -48,6 +48,8 @@ export interface ApiFunctionSymbol {
   kind: 'function';
   name: string;
   signatures: ApiFunctionSignature[];
+  // A readonly property of a callable constant.
+  isReadonly?: true;
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }
@@ -179,7 +181,7 @@ export interface ApiClassSymbol {
   // constructor WAS determined, so an old snapshot compares exactly as it did
   // before this field existed rather than being newly treated as unknown.
   constructorUnknown?: boolean;
-  // `isOptional` is absent for a required method and for snapshots before 0.19.0.
+  // `isOptional` is absent for snapshots before 0.19.0.
   methods: Array<{ name: string; signatures: ApiFunctionSignature[]; isStatic: boolean; isOptional?: boolean }>;
   // Contributed by an interface merged into the class.
   callSignatures?: ApiFunctionSignature[];
@@ -230,7 +232,8 @@ export interface ApiClassSymbol {
   // Names a subclass has to implement, inherited ones included. Like the list
   // below, absent for older snapshots and when a base did not resolve.
   abstractMembers?: string[];
-  // Names visible to subclasses only, inherited and static ones included.
+  // Names visible to subclasses only, inherited ones included. A static one is written
+  // `static name`.
   protectedMembers?: string[];
 }
 

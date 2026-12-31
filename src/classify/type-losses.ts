@@ -14,6 +14,7 @@ export interface TypeLoss {
 
 const MAX_DEPTH = 6;
 const MAX_MEMBERS = 512;
+const MAX_ARGUMENTS = 32;
 const ANONYMOUS = new Set(['__type', '__object', '__function']);
 
 // `input` marks a position the consumer supplies (a parameter): it never reads the
@@ -42,28 +43,51 @@ export function findTypeLoss(
   const isMethod = (s: ts.Symbol): boolean => !!(s.flags & ts.SymbolFlags.Method);
   const onlyUndefined = (t: ts.Type): boolean => !(t.flags & ~(ts.TypeFlags.Undefined | ts.TypeFlags.Never));
 
-  // The type accepted at one argument position: `undefined` when the signature takes no
-  // argument there, `null` when a tuple or generic rest parameter leaves it open.
-  function argumentAt(call: ts.Signature, i: number): ts.Type | null | undefined {
-    const last = call.parameters[call.parameters.length - 1];
-    const declaration = last?.valueDeclaration;
-    if (!declaration || !ts.isParameter(declaration) || !declaration.dotDotDotToken || i < call.parameters.length - 1) {
-      return call.parameters[i] && typeOf(call.parameters[i]);
+  const literals = (t: ts.Type): ts.Type[] | undefined => {
+    const types = t.isUnion() ? t.types : [t];
+    return types.every((m) => m.flags & ts.TypeFlags.Unit) ? types : undefined;
+  };
+
+  // The types accepted at one argument position, one per member of a rest parameter
+  // that is a union of tuples: empty when the signature takes no argument there, `null`
+  // when a generic rest parameter or the open part of a tuple leaves it undecided.
+  function argumentsAt(call: ts.Signature, i: number): ts.Type[] | null {
+    const last = call.parameters.length - 1;
+    const declaration = call.parameters[last]?.valueDeclaration;
+    if (!declaration || !ts.isParameter(declaration) || !declaration.dotDotDotToken || i < last) {
+      return call.parameters[i] ? [typeOf(call.parameters[i])] : [];
     }
-    const rest = typeOf(last);
-    return checker.isArrayType(rest) ? checker.getTypeArguments(rest as ts.TypeReference)[0] : null;
+    const rest = typeOf(call.parameters[last]);
+    const accepted: ts.Type[] = [];
+    for (const list of rest.isUnion() ? rest.types : [rest]) {
+      const args = checker.isArrayType(list) || checker.isTupleType(list) ? checker.getTypeArguments(list as ts.TypeReference) : null;
+      if (!args) return null;
+      if (checker.isArrayType(list)) { accepted.push(args[0]); continue; }
+      const flags = ((list as ts.TypeReference).target as ts.TupleType).elementFlags;
+      const open = flags.findIndex((f) => f & ts.ElementFlags.Variable);
+      const at = i - last;
+      if (open < 0 || at < open) { if (args[at]) accepted.push(args[at]); }
+      else return null;
+    }
+    return accepted;
   }
+  // The compiler splits an argument over several tuples only when it is a union of literals.
+  const accepts = (types: ts.Type[], argument: ts.Type): boolean =>
+    types.some((t) => checker.isTypeAssignableTo(argument, t)) ||
+    (argument.isUnion() && !!literals(argument) && argument.types.every((t) => types.some((x) => checker.isTypeAssignableTo(t, x))));
 
   // Can a literal of type `t` carry `key`? An index signature covers it as well.
   const covers = (t: ts.Type, key: string): boolean =>
-    !!t.getProperty(key) || checker.getIndexInfosOfType(t).some((info) =>
-      !(info.keyType.flags & ts.TypeFlags.Number) || String(Number(key)) === key);
+    !!t.getProperty(key) || checker.getIndexInfosOfType(t).some(({ keyType }) =>
+      keyType.flags & ts.TypeFlags.Number
+        ? String(Number(key)) === key
+        : checker.isTypeAssignableTo(checker.getStringLiteralType(key), keyType));
   // Members of a discriminated union: a literal written for one is not checked against the other.
   const apart = (one: ts.Type, other: ts.Type): boolean => one.getProperties().some((p) => {
     const match = other.getProperty(p.name);
-    if (!match) return false;
-    const [x, y] = [typeOf(p), typeOf(match)];
-    return x.isLiteral() && y.isLiteral() && x !== y && !checker.isTypeAssignableTo(x, y);
+    const mine = literals(typeOf(p));
+    const theirs = match && literals(typeOf(match));
+    return !!mine && !!theirs && !mine.some((x) => theirs.some((y) => checker.isTypeAssignableTo(x, y)));
   });
 
   function reference(t: ts.Type): { target: ts.Type; args: readonly ts.Type[] } | undefined {
@@ -113,7 +137,7 @@ export function findTypeLoss(
     const props = b.getProperties();
     if (props.length > MAX_MEMBERS) return undefined;
     // An empty target is exempt from the excess-property check.
-    const accepts = (key: string): boolean =>
+    const allowed = (key: string): boolean =>
       siblings.some((s) => covers(s, key) && !apart(b, s)) || (a.getProperties().length === 0 &&
         !a.getCallSignatures().length && !checker.getIndexInfosOfType(a).length);
     for (const prop of props) {
@@ -121,7 +145,7 @@ export function findTypeLoss(
       const key = path ? `${path}.${prop.name}` : prop.name;
       const next = a.getProperty(prop.name);
       if (!next) {
-        if (covers(a, prop.name) || (supplied && accepts(prop.name))) continue;
+        if (covers(a, prop.name) || (supplied && allowed(prop.name))) continue;
         const loss = { reason: `'${key}' was removed`, proven: !onlyUndefined(typeOf(prop)) };
         if (loss.proven) return loss;
         review ??= loss;
@@ -143,16 +167,16 @@ export function findTypeLoss(
     const [oldCall, ...oldRest] = b.getCallSignatures();
     const [newCall, ...newRest] = a.getCallSignatures();
     if (oldCall && newCall && !oldRest.length && !newRest.length && !oldCall.typeParameters && !newCall.typeParameters) {
-      for (let i = 0; i <= Math.max(oldCall.parameters.length, newCall.parameters.length); i++) {
-        const oldParam = argumentAt(oldCall, i);
-        const newParam = argumentAt(newCall, i);
-        if (oldParam === undefined || newParam === null) break;
-        if (oldParam === null) continue;
-        if (newParam === undefined) {
-          if (supplied || onlyUndefined(oldParam)) break;
+      for (let i = 0; i < MAX_ARGUMENTS; i++) {
+        const oldParams = argumentsAt(oldCall, i);
+        const newParams = argumentsAt(newCall, i);
+        if (!oldParams?.length || !newParams) break;
+        if (!newParams.length) {
+          if (supplied || oldParams.every(onlyUndefined)) break;
           return { reason: `'${path || 'the function'}' no longer takes argument ${i + 1}`, proven: true };
         }
-        const found = visit(oldParam, newParam, !supplied,
+        if (oldParams.length > 1 || newParams.length > 1) continue;
+        const found = visit(oldParams[0], newParams[0], !supplied,
           `${path}(${oldCall.parameters[i]?.name ?? i})`, depth + 1);
         if (found) return found;
       }
@@ -167,10 +191,12 @@ export function findTypeLoss(
     const [newCall, ...newRest] = a.getCallSignatures();
     if (!oldCall || !newCall || oldRest.length || newRest.length) return undefined;
     if (oldCall.typeParameters || newCall.typeParameters) return undefined;
-    for (let i = 0; i < Math.max(oldCall.parameters.length, newCall.parameters.length); i++) {
-      const before = argumentAt(oldCall, i);
-      const after = argumentAt(newCall, i);
-      if (before && after && !checker.isTypeAssignableTo(before, after)) return checker.typeToString(before);
+    for (let i = 0; i < MAX_ARGUMENTS; i++) {
+      const before = argumentsAt(oldCall, i);
+      const after = argumentsAt(newCall, i);
+      if (!before?.length || !after?.length) return undefined;
+      const lost = before.find((t) => !accepts(after, t));
+      if (lost) return checker.typeToString(lost);
     }
     return undefined;
   }

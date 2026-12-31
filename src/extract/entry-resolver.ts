@@ -95,6 +95,18 @@ function resolveRawDecl(
   return undefined;
 }
 
+// What the compiler finds behind a runtime target: the declaration next to it or, when
+// a tarball ships no declaration there, the source next to it.
+function resolveSubstituted(project: Project, projectPath: string, candidates: string[]): SourceFile | undefined {
+  for (const dts of candidates) {
+    for (const file of [dts, dts.replace(/\.d\.([cm]?ts)$/, '.$1'), dts.replace(/\.d\.ts$/, '.tsx')]) {
+      const found = findFile(project, path.join(projectPath, file), true);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
 // All candidate declaration paths from a package.json "exports" subpath value, in
 // preference order. A value is a bare string or a nested conditions object; types
 // can live under a `types` key or any condition (`require`/`import`/`node`/
@@ -207,16 +219,14 @@ export function resolveEntries(
     project.getSourceFile(path.join(projectPath, 'src', 'index.ts')) ??
       project.getSourceFile(path.join(projectPath, 'index.ts')),
   );
-  const resolvers = published ? [resolveRawDecl, resolveMappedSource] : [resolveMappedSource, resolveRawDecl];
-  const resolveDeclared = (...lists: string[][]): SourceFile | undefined => {
-    for (const resolve of resolvers) {
-      for (const candidates of lists) {
-        const file = resolve(project, projectPath, candidates, published);
-        if (file) return file;
-      }
-    }
-    return undefined;
-  };
+  const raw = (candidates: string[]) => resolveRawDecl(project, projectPath, candidates, published);
+  const mapped = (candidates: string[]) => resolveMappedSource(project, projectPath, candidates, published);
+  // Declared paths come first. When none was published the compiler moves on to the next
+  // condition, so what sits behind a runtime target beats source mapped from a missing path.
+  const resolveDeclared = (declared: string[], substituted: string[] = []): SourceFile | undefined =>
+    published
+      ? raw(declared) ?? resolveSubstituted(project, projectPath, substituted) ?? mapped([...declared, ...substituted])
+      : mapped(declared) ?? raw(declared) ?? mapped(substituted) ?? raw(substituted);
   // True when `exports` is a subpath map that deliberately omits a `.` root entry.
   // Such a package has no public root surface, so the conventional-root fallback
   // below must NOT fabricate one from a stray root index.d.ts.
@@ -241,8 +251,6 @@ export function resolveEntries(
           skipped.push(subpath);
           continue;
         }
-        // Declared paths come first. When none was published the compiler moves on to
-        // the next condition, so a substituted declaration still beats shipped source.
         const file = resolveDeclared(declared, substituted);
         if (file) result[subpath] = file;
         else skipped.push(subpath);

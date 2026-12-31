@@ -573,3 +573,169 @@ describe('a tarball that ships its source', () => {
     expect((await run()).changes).toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: 'b' })]);
   });
 });
+
+describe('second review', () => {
+  const oneBreak = async (before: Files, after: Files, consumer: string) => {
+    expect(compiles(before, consumer)).toBe(true);
+    expect(compiles(after, consumer)).toBe(false);
+    return changes(before, after);
+  };
+  const compatible = async (before: Files, after: Files, consumer: string) => {
+    expect(compiles(before, consumer)).toBe(true);
+    expect(compiles(after, consumer)).toBe(true);
+    return changes(before, after);
+  };
+
+  it.each([
+    ['a member of a tuple union', '...x: [string] | [number]', '...x: [string]', '1'],
+    ['a literal member of a tuple union', '...x: [string] | [number]', '...x: [string] | [1]', '2'],
+    ['an array narrowed to tuples', '...x: string[]', "...x: ['a'] | ['b']", "'c'"],
+    ['a union split over tuples', 'x: string | number', '...x: [string] | [number]', '1 as string | number'],
+    ['the longer of two tuples', '...x: [string] | [string, number]', '...x: [string]', "'a', 1"],
+    ['the open end of a tuple', '...x: [string, ...number[]]', '...x: [string]', "'a', 1"],
+    ['the last type of an open tuple', '...x: [...string[], number]', '...x: [...string[], string]', '1'],
+  ])('reports rest arguments that lost %s', async (_, before, after, arg) => {
+    const f = (x: string) => `export declare function f(): { send(${x}): void };`;
+    expect(await oneBreak(f(before), f(after), `${lib} lib.f().send(${arg});`))
+      .toContainEqual(expect.objectContaining({ kind: 'return-type-changed', symbolPath: 'f', severity: 'major', confidence: 'proven' }));
+  });
+
+  it('accepts a union of literals split over tuples', async () => {
+    const f = (x: string) => `export declare function f(): { send(${x}): void };`;
+    expect(await compatible(f("x: 'a' | 'b'"), f("...x: ['a'] | ['b']"), `${lib} lib.f().send('a' as 'a' | 'b');`)).toEqual([]);
+  });
+
+  it('does not let a symbol index signature cover a string key', async () => {
+    const f = (x: string) => `export declare function f(): { [s: symbol]: string; ${x} };`;
+    expect(await oneBreak(f('x?: string'), f(''), `${lib} lib.f().x;`))
+      .toContainEqual(expect.objectContaining({ kind: 'return-type-changed', confidence: 'proven' }));
+  });
+
+  it.each([
+    ['a boolean key', 'true', 'false', 'true'],
+    ['a key with several literals', "'a' | 'b'", "'c' | 'd'", "'a'"],
+  ])('tells union members apart by %s', async (_, one, other, value) => {
+    const f = (x: string) => `export declare function f(o: { ok: ${one}; ${x} } | { ok: ${other}; x?: string }): void;`;
+    const result = await oneBreak(f('x?: string'), f(''), `${lib} lib.f({ ok: ${value}, x: 's' });`);
+    expect(result).toContainEqual(expect.objectContaining({ symbolPath: 'f.o', severity: 'major', confidence: 'proven' }));
+  });
+
+  it('asks for review when a namespace starts to repeat a module around it', async () => {
+    const release = (b: string) => ({
+      'index.d.ts': "export * as b from './b.js'; export declare const x: string;",
+      'extra.d.ts': 'export declare const y: string;',
+      'b.d.ts': `export * as a from './${b}.js';`,
+    });
+    expect(await oneBreak(release('extra'), release('index'), `${lib} lib.b.a.y;`))
+      .toContainEqual(expect.objectContaining({ kind: 'export-removed', symbolPath: 'b.a', severity: 'major', confidence: 'heuristic' }));
+  });
+
+  it.each([
+    ['instance', 'protected static x: string;'],
+    ['static', 'protected x: string;'],
+  ])('reports a removed protected %s member that shares its name', async (side, kept) => {
+    const both = 'export declare class C { protected static x: string; protected x: string; }';
+    const read = side === 'instance' ? 'f() { return this.x; }' : 'static f() { return this.x; }';
+    expect(await oneBreak(both, `export declare class C { ${kept} }`, `${lib} class D extends lib.C { ${read} }`))
+      .toEqual([expect.objectContaining({ kind: 'class-property-removed', symbolPath: 'C.x', confidence: 'heuristic' })]);
+  });
+
+  it('reports a protected member replaced by a public static one', async () => {
+    expect(await oneBreak('export declare class C { protected x: string; }', 'export declare class C { static x: string; }',
+      `${lib} class D extends lib.C { f() { return this.x; } }`))
+      .toContainEqual(expect.objectContaining({ kind: 'class-property-removed', symbolPath: 'C.x' }));
+  });
+
+  it.each(['a', 'b'])('reads the same augmentations from ./%s whatever the order of the exports map', async (importer) => {
+    const release = (order: string[]) => ({
+      'package.json': JSON.stringify({ name: 'pkg', exports: Object.fromEntries(order.map((k) => [`./${k}`, { types: `./${k}.d.ts` }])) }),
+      'a.d.ts': `${importer === 'a' ? "import './extra.js';" : ''} export interface I { a: string }`,
+      'extra.d.ts': "export {}; declare module './a.js' { interface I { b: string } }",
+      'b.d.ts': `${importer === 'b' ? "import './extra.js';" : ''} export declare const v: number;`,
+    });
+    expect(await changes(release(['a', 'b']), release(['b', 'a']))).toEqual([]);
+  });
+
+  it('reports a member only the declaring subpath loads', async () => {
+    const release = (added: string) => ({
+      'package.json': JSON.stringify({ name: 'pkg', exports: { '.': { types: './index.d.ts' }, './a': { types: './a.d.ts' } } }),
+      'index.d.ts': 'export declare const v: number;',
+      'a.d.ts': "import './extra.js'; export interface I { a: string }",
+      'extra.d.ts': `export {}; declare module './a.js' { interface I { ${added} } }`,
+    });
+    expect(await changes(release('b: string'), release('')))
+      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: './a#I.b' })]);
+  });
+
+  it('follows a callable constant property into a class', async () => {
+    const release = (keyword: string) => `${keyword} P { x: string } export declare const f: (() => void) & P; export {};`;
+    expect(await compatible(release('interface'), release('declare class'), `${lib} lib.f(); lib.f.x = '';`)).toEqual([]);
+  });
+
+  it('leaves out callable properties that are private or come from a dependency', async () => {
+    const release = (own: string, dep: string) => ({
+      'index.d.ts': `import type { Dep } from 'dep'; declare class P { x: string; ${own} } export declare const f: (() => void) & P & Dep; export {};`,
+      'node_modules/dep/package.json': JSON.stringify({ name: 'dep', types: './index.d.ts' }),
+      'node_modules/dep/index.d.ts': `export interface Dep { ${dep} }`,
+    });
+    expect(await changes(release('protected s: string', 'd: string'), release('', ''))).toEqual([]);
+  });
+
+  it('keeps a callable constant that gains a type of the same name', async () => {
+    const value = 'export declare const f: { (): void; version: string };';
+    const result = await compatible(value, `export type f = string; ${value}`, `${lib} lib.f(); lib.f.version;`);
+    expect(result.filter((c) => c.severity === 'major')).toEqual([]);
+  });
+
+  it('reports a function property that became readonly', async () => {
+    const f = (x: string) => `export declare const f: { (): void; ${x} fn: () => void };`;
+    expect(await oneBreak(f(''), f('readonly'), `${lib} lib.f.fn = () => {};`))
+      .toEqual([expect.objectContaining({ symbolPath: 'f.fn', severity: 'major', confidence: 'heuristic' })]);
+  });
+
+  it('does not prove a removal when a nested object becomes a namespace', async () => {
+    const result = await compatible(
+      'export interface F { t: string } export declare const F: { readonly a: { readonly b: string } };',
+      'export interface F { t: string } export declare namespace F { namespace a { const b: string } }',
+      `${lib} lib.F.a.b;`,
+    );
+    expect(result.filter((c) => c.confidence === 'proven' && c.severity === 'major')).toEqual([]);
+  });
+
+  it('matches a quoted member with the unexported base it moved to', async () => {
+    const own = 'interface B { b: string } export interface I extends B { "x-id": string } export {};';
+    const inherited = 'interface B { b: string; "x-id": string } export interface I extends B {} export {};';
+    const read = `${lib} declare const i: lib.I; i['x-id'];`;
+    for (const result of [await compatible(own, inherited, read), await compatible(inherited, own, read)]) {
+      expect(result.filter((c) => c.confidence === 'proven' && c.severity === 'major')).toEqual([]);
+    }
+  });
+
+  it('reports a method of a merged class that became optional', async () => {
+    const release = (m: string) => `export declare class C {} export interface C { ${m}(): void }`;
+    expect(await oneBreak(release('m'), release('m?'), `${lib} new lib.C().m();`))
+      .toContainEqual(expect.objectContaining({ symbolPath: 'C.m', severity: 'major', confidence: 'heuristic' }));
+  });
+
+  it('reads an optional method of an older snapshot as unknown', async () => {
+    const now = await snapshot('export declare class C { f?(): void; }');
+    const old = JSON.parse(JSON.stringify(now));
+    delete old.entrypoints['.'].C.methods[0].isOptional;
+    expect(diff(old, now).changes).toEqual([]);
+  });
+
+  it('prefers source behind the next condition to a later declaration', async () => {
+    const release = (name: string) => {
+      const dir = write({
+        'package.json': JSON.stringify({ name: 'pkg', exports: { '.': { types: './dist/mjs/index.d.ts', import: './src/index.js', default: './fallback.js' } } }),
+        'src/index.ts': `export const ${name} = 1;`,
+        'fallback.d.ts': 'export declare const y: string;',
+        'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, module: 'ESNext', moduleResolution: 'bundler' }, include: ['**/*.d.ts'] }),
+      });
+      return { projectPath: dir, tmpDir: dir };
+    };
+    vi.spyOn(npm, 'resolveNpmSpec').mockReturnValueOnce(release('x')).mockReturnValueOnce(release('y'));
+    const result = await compare({ oldSource: { type: 'npm', spec: 'pkg@1.0.0' }, newSource: { type: 'npm', spec: 'pkg@1.0.1' } });
+    expect(result.changes).toContainEqual(expect.objectContaining({ kind: 'export-removed', symbolPath: 'x', confidence: 'proven' }));
+  });
+});

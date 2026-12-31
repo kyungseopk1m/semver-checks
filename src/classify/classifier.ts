@@ -192,9 +192,12 @@ function alignTypeAndValue(
       if (!key.startsWith('typeof ') || other[key]) continue;
       const name = key.slice('typeof '.length);
       const kind = other[name]?.kind;
-      if (kind === 'class' || kind === 'enum') delete split[key];
-      const values = Object.keys(other).filter((k) => k.startsWith(`${name}.`) && VALUE_KINDS.has(other[k].kind));
-      if (kind !== 'class' && kind !== 'enum' && values.length > 0) {
+      if (kind === 'class' || kind === 'enum') {
+        delete split[key];
+        continue;
+      }
+      const values = Object.keys(other).filter((k) => k.startsWith(`${name}.`) && holdsValue(other[k]));
+      if (kind !== 'variable' && kind !== 'function' && values.length > 0) {
         other[key] = { kind: 'namespace', name, symbols: Object.fromEntries(values.map((k) => [k.slice(name.length + 1), other[k]])) };
         for (const k of values) delete other[k];
         continue;
@@ -494,6 +497,8 @@ function typeAliasInterfaceEquivalent(ta: ApiTypeAliasSymbol, iface: ApiInterfac
 }
 
 const VALUE_KINDS: ReadonlySet<ApiSymbol['kind']> = new Set(['class', 'function', 'variable', 'enum']);
+const holdsValue = (symbol: ApiSymbol): boolean =>
+  symbol.kind === 'namespace' ? Object.values(symbol.symbols).some(holdsValue) : VALUE_KINDS.has(symbol.kind);
 
 function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbol, bases?: BaseLookups): ApiChange[] {
   if (oldSym.kind === 'class' && oldSym.valueExport && newSym.kind === 'class' && newSym.typeOnly) {
@@ -548,8 +553,15 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
   }
 
   switch (oldSym.kind) {
-    case 'function':
-      return classifyFunctionChanges(name, oldSym, newSym as ApiFunctionSymbol);
+    case 'function': {
+      const next = newSym as ApiFunctionSymbol;
+      const changes = classifyFunctionChanges(name, oldSym, next);
+      if (!oldSym.isReadonly && next.isReadonly) {
+        changes.push({ kind: 'variable-type-changed', severity: 'major', symbolPath: name,
+          message: `'${name}' became readonly`, confidence: 'heuristic' });
+      }
+      return changes;
+    }
     case 'interface':
       return classifyInterfaceChanges(name, oldSym, newSym as ApiInterfaceSymbol, bases);
     case 'enum':
@@ -569,7 +581,14 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       return classifyVariableChanges(name, oldSym as ApiVariableSymbol, newSym as ApiVariableSymbol);
     case 'namespace': {
       const next = newSym as ApiNamespaceSymbol;
-      if (oldSym.truncated || next.truncated) return [];
+      if (oldSym.truncated && next.truncated) return [];
+      // One side closes a loop here, so its members are listed further up and not compared.
+      if (oldSym.truncated || next.truncated) {
+        return [{
+          kind: 'export-removed', severity: 'major', symbolPath: name, confidence: 'heuristic',
+          message: `Namespace '${name}' ${next.truncated ? 'now' : 'no longer'} repeats a module that contains it`,
+        }];
+      }
       return classifySymbolMap(oldSym.symbols, next.symbols, `${name}.`, undefined, true);
     }
     default:
@@ -1664,11 +1683,12 @@ function classifySingleClassMethodChange(
       newValue: String(newMethod.signatures.length),
     });
   }
-  if (!oldMethod.isOptional !== !newMethod.isOptional) {
-    // Graded like the same change to a class property.
+  // Calling an optional method needs a check first; supplying a required one is only
+  // asked of a consumer who implements the class.
+  if (oldMethod.isOptional !== undefined && newMethod.isOptional !== undefined && oldMethod.isOptional !== newMethod.isOptional) {
     changes.push({
-      kind: newMethod.isOptional ? 'class-property-became-optional' : 'class-property-became-required',
-      severity: newMethod.isOptional ? 'minor' : 'major',
+      kind: newMethod.isOptional ? 'class-method-signature-changed' : 'class-property-became-required',
+      severity: 'major',
       symbolPath,
       message: `Method '${oldMethod.name}' became ${newMethod.isOptional ? 'optional' : 'required'} in class '${className}'`,
       confidence: 'heuristic',
@@ -2097,12 +2117,12 @@ function classifyClassChanges(
   if (newCls.protectedMembers) {
     const available = new Set([
       ...newCls.protectedMembers, ...(newCls.inheritedMembers ?? []),
-      ...newCls.properties.map((p) => p.name), ...newCls.methods.map((m) => m.name),
+      ...[...newCls.properties, ...newCls.methods].map((m) => (m.isStatic ? `static ${m.name}` : m.name)),
     ]);
     for (const member of oldCls.protectedMembers ?? []) {
       if (available.has(member)) continue;
       changes.push({
-        kind: 'class-property-removed', severity: 'major', symbolPath: `${name}.${member}`,
+        kind: 'class-property-removed', severity: 'major', symbolPath: `${name}.${member.replace(/^static /, '')}`,
         message: `Protected member '${member}' is no longer available to subclasses of '${name}'`,
         // Many packages do not count protected members as public API.
         confidence: 'heuristic',
