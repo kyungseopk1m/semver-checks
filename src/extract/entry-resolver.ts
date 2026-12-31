@@ -132,7 +132,6 @@ function typesCandidatesFromExportsValue(
   // root that declares a `.d.cts` onto a `.d.ts` substituted from its `import`
   // target, since the declaration-first sort runs across whatever list it is given.
   const substituted: string[] = [];
-  const notApplied: string[] = [];
   const visit = (v: unknown): void => {
     if (typeof v === 'string') {
       if (isDtsPath(v)) out.push(v);
@@ -172,28 +171,31 @@ function typesCandidatesFromExportsValue(
       }
     }
   };
-  // Runtime targets are read the way the compiler does it for an `import`: the first
-  // condition that applies wins, in written order. The others are a last resort.
-  const APPLIED_CONDS = ['types', 'import', 'node', 'default'];
-  const substitute = (v: unknown, applies: boolean): void => {
+  // Runtime targets are read the way the compiler does it for an `import` and then for a
+  // `require`: the first condition that applies wins, in written order. The others are a
+  // last resort.
+  const substitute = (v: unknown, applied?: string[]): void => {
     if (typeof v === 'string') {
       const d = isDtsPath(v) ? null : dtsForJs(v);
-      if (d) (applies ? substituted : notApplied).push(d);
+      if (d) substituted.push(d);
     } else if (Array.isArray(v)) {
-      for (const item of v) substitute(item, applies);
+      for (const item of v) substitute(item, applied);
     } else if (v && typeof v === 'object') {
       for (const [k, cv] of Object.entries(v)) {
-        substitute(cv, applies && (APPLIED_CONDS.includes(k) || (k.startsWith('types@') && typesConditionApplies(k))));
+        if (!applied || applied.includes(k) || (k.startsWith('types@') && typesConditionApplies(k))) substitute(cv, applied);
       }
     }
   };
   visit(value);
-  if (allowSubstitution) substitute(value, true);
+  if (allowSubstitution) {
+    for (const kind of ['import', 'require']) substitute(value, ['types', kind, 'node', 'default']);
+    substitute(value);
+  }
   const seen = new Set<string>();
   const deduped = (paths: string[]): string[] => paths.filter((p) => (seen.has(p) ? false : (seen.add(p), true)));
   const dedupedDtsFirst = (paths: string[]): string[] =>
     deduped([...paths.filter((p) => p.endsWith('.d.ts')), ...paths.filter((p) => !p.endsWith('.d.ts'))]);
-  return { declared: [...deduped(leading), ...dedupedDtsFirst(out)], substituted: deduped([...substituted, ...notApplied]) };
+  return { declared: [...deduped(leading), ...dedupedDtsFirst(out)], substituted: deduped(substituted) };
 }
 
 // Resolve one or more entry source files keyed by export subpath ('.' for root).

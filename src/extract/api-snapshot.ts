@@ -50,9 +50,6 @@ export interface ApiFunctionSymbol {
   signatures: ApiFunctionSignature[];
   // A readonly property of a callable constant.
   isReadonly?: true;
-  // Properties a callable constant gets from a dependency's types. They are not listed,
-  // because a comparison can find the dependency installed on one side only.
-  dependencyProperties?: string[];
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }
@@ -248,6 +245,9 @@ export interface ApiVariableSymbol {
   type: SerializedType;
   // A readonly property of a callable constant.
   isReadonly?: true;
+  // A property that a callable constant gets from a dependency's types, listed by name
+  // only: a comparison can find the dependency installed on one side only.
+  external?: true;
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }
@@ -256,6 +256,8 @@ export interface ApiNamespaceSymbol {
   kind: 'namespace';
   name: string;
   symbols: Record<string, ApiSymbol>;
+  // The module of another package, whose exports are not listed.
+  external?: true;
   // Files that re-export each other as namespaces are listed once per entry point. A
   // repeat has an empty map and names the path of the listing, empty for the entry itself.
   sameAs?: string[];

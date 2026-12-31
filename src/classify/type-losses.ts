@@ -52,6 +52,15 @@ export function findTypeLoss(
     const declaration = last?.valueDeclaration;
     return declaration && ts.isParameter(declaration) && declaration.dotDotDotToken ? typeOf(last) : undefined;
   }
+  // A readonly list can be spread into a call that takes a mutable one, but not assigned
+  // to it, so that pair says nothing about the arguments.
+  function comparableLists(before: ts.Type, after: ts.Type): boolean {
+    const [from, to] = [before, after].map((t) => (t.isUnion() ? t.types : [t]));
+    const isReadonly = (t: ts.Type): boolean => (checker.isTupleType(t)
+      ? ((t as ts.TypeReference).target as ts.TupleType).readonly : t.symbol?.name === 'ReadonlyArray');
+    return [...from, ...to].every((t) => checker.isTupleType(t) || checker.isArrayType(t)) &&
+      !(from.some(isReadonly) && !to.every(isReadonly));
+  }
   // One past the last parameter, where a rest parameter still accepts an argument.
   const positions = (...calls: ts.Signature[]): number => 1 + Math.max(...calls.map((call) => call.parameters.length));
 
@@ -197,11 +206,8 @@ export function findTypeLoss(
     if (oldCall.typeParameters || newCall.typeParameters) return undefined;
     // Position by position, a lost combination such as `[string, number]` does not show.
     const [oldList, newList] = [restOf(oldCall), restOf(newCall)];
-    // A readonly list can be spread into a call but not assigned, so it says nothing here.
-    const tuples = oldList && (oldList.isUnion() ? oldList.types : [oldList]).every((l) =>
-      checker.isTupleType(l) && !((l as ts.TypeReference).target as ts.TupleType).readonly);
-    if (tuples && newList && oldCall.parameters.length === newCall.parameters.length &&
-        !checker.isTypeAssignableTo(oldList, newList)) {
+    if (oldList && newList && oldCall.parameters.length === newCall.parameters.length &&
+        comparableLists(oldList, newList) && !checker.isTypeAssignableTo(oldList, newList)) {
       return checker.typeToString(oldList);
     }
     for (let i = 0; i < positions(oldCall, newCall); i++) {

@@ -593,6 +593,8 @@ describe('second review', () => {
     ['a union split over tuples', 'x: string | number', '...x: [string] | [number]', '1 as string | number'],
     ['the longer of two tuples', '...x: [string] | [string, number]', '...x: [string]', "'a', 1"],
     ['the open end of a tuple', '...x: [string, ...number[]]', '...x: [string]', "'a', 1"],
+    ['a combination of readonly tuples', '...x: readonly [string, number] | readonly [string, string] | readonly [number, number]', '...x: readonly [string, string] | readonly [number, number]', "'a', 1"],
+    ['a longer list', '...x: string[]', '...x: [string] | [string, string]', "'a', 'a', 'a'"],
     ['the end of a long tuple', '...x: [string, string, string, number]', 'x: string, ...r: string[]', "'a', 'a', 'a', 1"],
     ['a combination of two tuples', '...x: [string, number] | [string, string] | [number, number]', '...x: [string, string] | [number, number]', "'a', 1"],
     ['the last type of an open tuple', '...x: [...string[], number]', '...x: [...string[], string]', '1'],
@@ -905,6 +907,54 @@ describe('second review', () => {
       'b.d.ts': "export * as self from './b.js'; export declare const right: string;",
     });
     expect(await changes(release('alias', '"a.b"'), release('"a.b"', 'alias'))).toEqual([]);
+
+    const merged = (...names: string[]) => ({
+      'index.d.ts': `import * as b from './b.js'; export declare function f(): void; export declare namespace f { export { b }; } ${names.map((n) => `export * as ${n} from './other.js';`).join(' ')}`,
+      'b.d.ts': 'export declare const right: string;',
+      'other.d.ts': "export * as self from './other.js'; export declare const wrong: number;",
+    });
+    expect(await changes(merged('z', '"f.b"'), merged('"f.b"', 'z'))).toEqual([]);
+  });
+
+  it('compares the value half of a name inside a merged namespace', async () => {
+    const release = (type: string, x = 'string') =>
+      `export declare function api(): void; export declare namespace api { ${type} const f: ${x}; }`;
+    expect(await changes(release(''), release('interface f {}'))).toEqual([expect.objectContaining({ kind: 'export-added', symbolPath: 'api.f' })]);
+    expect(await changes(release('interface f {}'), release('interface f {}', 'number')))
+      .toContainEqual(expect.objectContaining({ symbolPath: 'typeof api.f', severity: 'major', confidence: 'proven' }));
+  });
+
+  it('asks for review when a module moves to a dependency', async () => {
+    const release = (from: string) => ({
+      'index.d.ts': `export * as api from '${from}'; export declare const keep: string;`,
+      'inner.d.ts': 'export declare const x: string;',
+      'node_modules/dep/package.json': JSON.stringify({ name: 'dep', types: './index.d.ts' }),
+      'node_modules/dep/index.d.ts': 'export declare const x: string;',
+    });
+    expect(await changes(release('./inner.js'), release('dep')))
+      .toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: 'api', confidence: 'heuristic' })]);
+    expect(await changes(release('dep'), release('./inner.js'))).toEqual([]);
+    expect(await changes(release('dep'), release('dep'))).toEqual([]);
+  });
+
+  it('asks for review when the dependency behind a dotted name does not resolve', async () => {
+    const release = (installed: boolean) => ({
+      'index.d.ts': "export { x as \"a.b\" } from 'dep'; export declare const keep: string;",
+      ...(installed ? {
+        'node_modules/dep/package.json': JSON.stringify({ name: 'dep', types: './index.d.ts' }),
+        'node_modules/dep/index.d.ts': 'export declare const x: string;',
+      } : {}),
+    });
+    expect(await changes(release(true), release(false)))
+      .toEqual([expect.objectContaining({ symbolPath: '"a.b"', confidence: 'heuristic' })]);
+  });
+
+  it('leaves a generic argument list alone', async () => {
+    const f = (list: string, y: string) => `export declare function f<T extends unknown[]>(...seed: T): { send(...x: ${list}): void; ${y} };`;
+    for (const after of [f('T', 'y: string'), f('T | []', '')]) {
+      const result = await compatible(f('T', ''), after, `${lib} lib.f('a', 1).send('a', 1);`);
+      expect(result.filter((c) => c.severity === 'major')).toEqual([]);
+    }
   });
 
   it('accepts a rest parameter that is no longer readonly', async () => {
@@ -915,18 +965,25 @@ describe('second review', () => {
   });
 
   it.each([
-    ['a name with a dot', '', "'x.y'", 'f.x.y'],
+    ['a name with a dot', '', "'x.y'", 'f."x.y"'],
     ['a type of the same name', 'export interface f {}', 'x', 'f.x'],
-  ])('asks for review when a property with %s moves to a dependency', async (_, type, key, symbolPath) => {
+    ['an owner whose name reads like a value half', '', 'x', '"typeof f".x', (f: string) => `declare ${f} export { f as "typeof f" };`],
+    ['an owner inside a merged namespace', '', 'x', 'api.f.x',
+      (f: string) => `export declare function api(): void; export declare namespace api { interface f {} ${f} }`],
+  ])('asks for review when a property with %s moves to a dependency', async (_, type, key, symbolPath, wrap = (f: string) => `export declare ${f}`) => {
     const release = (index: string) => ({
       'index.d.ts': `${index} ${type}`,
       'node_modules/dep/package.json': JSON.stringify({ name: 'dep', types: './index.d.ts' }),
       'node_modules/dep/index.d.ts': `export interface Dep { ${key}: string }`,
     });
     expect(await changes(
-      release(`export declare const f: { (): void; ${key}: string };`),
-      release("import type { Dep } from 'dep'; export declare const f: (() => void) & Dep;"),
+      release(wrap(`const f: { (): void; ${key}: string };`)),
+      release(`import type { Dep } from 'dep'; ${wrap('const f: (() => void) & Dep;')}`),
     )).toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath, confidence: 'heuristic' })]);
+    const dependent = release(`import type { Dep } from 'dep'; ${wrap('const f: (() => void) & Dep;')}`);
+    expect(await changes(dependent, release(wrap(`const f: { (): void; ${key}: string };`)))).toEqual([]);
+    const { 'node_modules/dep/index.d.ts': _dts, 'node_modules/dep/package.json': _json, ...uninstalled } = dependent;
+    expect((await changes(dependent, uninstalled)).filter((c) => c.symbolPath.endsWith(key))).toEqual([]);
   });
 
   it('finds a module listed inside a namespace that is merged with a value', async () => {
@@ -947,11 +1004,14 @@ describe('second review', () => {
     expect(result.filter((c) => c.confidence === 'proven' && c.severity === 'major')).toEqual([]);
   });
 
-  it('finds an inherited member whose name needs escaping', async () => {
+  it.each([
+    [`'a"b'`, `'a"b'`],
+    [`"a'b"`, `['a\\'b']`],
+  ])('finds an inherited member whose name needs escaping: %s', async (before, after) => {
     const result = await compatible(
-      `declare class A { 'a"b': string } export declare class C extends A {} export {};`,
-      `export declare class C { 'a"b': string }`,
-      `${lib} new lib.C()['a"b'].toUpperCase();`,
+      `declare class A { ${before}: string } export declare class C extends A {} export {};`,
+      `export declare class C { ${after}: string }`,
+      `${lib} new lib.C()[${before}].toUpperCase();`,
     );
     expect(result.filter((c) => c.confidence === 'proven' && c.severity === 'major')).toEqual([]);
   });
@@ -959,13 +1019,15 @@ describe('second review', () => {
   it.each([
     ['reports a removal from', ['x', 'y'], ['v', 'v'], ['x'], {}],
     ['ignores the file behind a condition after', ['x', 'x'], ['x', 'y'], [], {}],
+    ['falls back to require before', ['x', 'y'], ['v', 'v'], ['x'], { browser: './node.js', require: './shared.js' }, true],
+    ['reads a condition of its own without', ['v', 'v'], ['x', 'y'], ['x'], { browser: './node.js' }, true],
     ['reads a types condition that names a script as', ['v', 'v'], ['x', 'y'], ['x'], { types: './node.js' }],
     ['reads a versioned types condition that names a script as', ['v', 'v'], ['x', 'y'], ['x'], { 'types@>=5': './node.js', types: './missing.d.ts' }],
-  ])('%s the first exports condition that applies', async (_, shared, node, removed, leading) => {
+  ])('%s the first exports condition that applies', async (_, shared, node, removed, leading, only = false) => {
     const release = (i: number) => {
       const dir = write({
         'package.json': JSON.stringify({ name: 'pkg', type: 'module',
-          exports: { ...(Object.keys(leading).length ? leading : { types: './missing.d.ts' }), require: './shared.js', default: './shared.js', node: './node.js' } }),
+          exports: { ...(Object.keys(leading).length ? leading : { types: './missing.d.ts' }), ...(only ? {} : { require: './shared.js', default: './shared.js', node: './node.js' }) } }),
         'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, module: 'ESNext', moduleResolution: 'bundler' }, include: ['**/*.d.ts'] }),
         'shared.d.ts': `export declare const ${shared[i]}: string;`,
         'node.d.ts': `export declare const ${node[i]}: string;`,

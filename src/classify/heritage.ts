@@ -29,7 +29,7 @@ export function plainName(name: string): string {
   try {
     return JSON.parse(quoted);
   } catch {
-    return quoted.slice(1, -1);
+    return quoted.slice(1, -1).replace(/\\(.)/g, '$1');
   }
 }
 

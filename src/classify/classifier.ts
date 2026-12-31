@@ -321,7 +321,8 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
       const missing = newSnap.reexports?.[subpath]?.missing;
       changes.push(...classifySymbolMap(oldEntries[subpath], newSymbols, prefix, name => {
         // Merged namespace members are flattened to Foo.bar in the snapshot.
-        const root = origins && Object.hasOwn(origins, name) ? name : name.replace(/^typeof /, '').split('.')[0];
+        const exported = plainName(name);
+        const root = origins && Object.hasOwn(origins, exported) ? exported : name.replace(/^typeof /, '').split('.')[0];
         const chain = origins?.[root];
         if (!Array.isArray(chain)) return;
         return missing?.find(m => chain.includes(m.pkg) && (!m.names || m.names.includes(root)))?.pkg;
@@ -335,6 +336,14 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
 
   return changes;
 }
+
+const isExternal = (symbol: ApiSymbol): boolean => 'external' in symbol && !!symbol.external;
+
+const movedToDependency = (symbolPath: string, before: ApiSymbol): ApiChange => ({
+  kind: 'export-removed', severity: 'major', symbolPath, confidence: 'heuristic',
+  message: `'${symbolPath}' now comes from a dependency and was not compared`,
+  oldValue: before.kind,
+});
 
 // Compares two maps of exported symbols. `prefix` namespaces the symbol paths so
 // the same logic can be reused for namespace bodies (prefix `Foo.`) recursively, where
@@ -350,12 +359,20 @@ function classifySymbolMap(
   const [oldSymbols, newSymbols] = alignTypeAndValue(before, after);
   const repeated = (name: string): boolean => nested && !!directPairs.get(oldSymbols[name])?.has(newSymbols[name]);
 
+  // A property of a callable constant that comes from a dependency has nothing to
+  // compare. One that moved there is still worth a look.
+  for (const name of new Set([...Object.keys(oldSymbols), ...Object.keys(newSymbols)])) {
+    const [from, to] = [oldSymbols[name], newSymbols[name]];
+    if (![from, to].some((s) => s?.kind === 'variable' && s.external)) continue;
+    if (from && !isExternal(from)) changes.push(movedToDependency(prefix + name, from));
+    delete oldSymbols[name];
+    delete newSymbols[name];
+  }
+
   // Removed exports
   for (const name of Object.keys(oldSymbols)) {
     if (!newSymbols[name] && !repeated(name)) {
       const dependency = unresolvedOrigin?.(name);
-      const moved = Object.entries(newSymbols).some(([owner, symbol]) => symbol.kind === 'function' &&
-        symbol.dependencyProperties?.some((p) => name === `${owner.replace(/^typeof /, '')}.${p}`));
       changes.push({
         kind: 'export-removed',
         severity: 'major',
@@ -363,9 +380,6 @@ function classifySymbolMap(
         ...(dependency ? {
           confidence: 'heuristic' as const,
           message: `Cannot confirm export '${prefix + name}' because '${dependency}' did not resolve`,
-        } : moved ? {
-          confidence: 'heuristic' as const,
-          message: `Property '${prefix + name}' now comes from a dependency and was not compared`,
         } : { message: `Export '${prefix + name}' was removed` }),
         oldValue: oldSymbols[name].kind,
       });
@@ -626,6 +640,8 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       return classifyVariableChanges(name, oldSym as ApiVariableSymbol, newSym as ApiVariableSymbol);
     case 'namespace': {
       const next = newSym as ApiNamespaceSymbol;
+      if (next.external && !oldSym.external) return [movedToDependency(name, oldSym)];
+      if (oldSym.external) return [];
       const [from, to] = [oldSym, next].map((n) => (n.sameAs === undefined ? n.symbols : loopListings.get(n)));
       if (!from || !to) return [];
       const repeats = oldSym.sameAs !== undefined || next.sameAs !== undefined;

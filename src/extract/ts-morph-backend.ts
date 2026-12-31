@@ -202,8 +202,9 @@ function collectContainerExports(
   const exportedDeclarations = new Map<string, Node[]>(container.getExportedDeclarations());
   if (Node.isSourceFile(container)) bridgeExports(container, exportedDeclarations);
 
-  for (const [name, declarations] of exportedDeclarations) {
+  for (const [exported, declarations] of exportedDeclarations) {
     if (declarations.length === 0) continue;
+    const name = pathSegment(exported);
 
     // A single name can resolve to multiple declarations (declaration merging) —
     // e.g. a function or class merged with a same-named namespace. Process the
@@ -223,7 +224,7 @@ function collectContainerExports(
     for (const [key, decls] of halves) {
       const converted = decls.length > 0 ? sharedSymbol(decls[0], name, () => convertValue(name, decls)) : null;
       if (!converted) continue;
-      const flags: { typeOnly?: true; valueExport?: true; dependencyProperties?: string[] } = {};
+      const flags: { typeOnly?: true; valueExport?: true } = {};
       if (
         (converted.kind === 'interface' || converted.kind === 'type-alias') &&
         declarations.every(
@@ -238,18 +239,17 @@ function collectContainerExports(
 
       if (converted.kind === 'class' || converted.kind === 'function' ||
           converted.kind === 'variable' || converted.kind === 'enum') {
-        const value = exportedAsValue(container, name);
+        const value = exportedAsValue(container, exported);
         if (value) flags.valueExport = true;
         else if (value === false && converted.kind === 'class') flags.typeOnly = true;
       }
       // `const f: { (x: string): void; version: string }` is read as a function, so
       // its properties are listed the way a merged namespace lists its members.
-      const members = converted.kind === 'function' && Node.isVariableDeclaration(decls[0])
-        ? callableProperties(decls[0]) : undefined;
-      if (members?.external.length) flags.dependencyProperties = members.external;
       result[key] = sharedSymbol(decls[0], `${name}|${Object.keys(flags)}`,
         () => ({ ...converted, ...flags }) as ApiSymbol);
-      for (const member of members?.own ?? []) result[`${name}.${member.name}`] = member;
+      if (converted.kind === 'function' && Node.isVariableDeclaration(decls[0])) {
+        for (const member of callableProperties(decls[0])) result[`${name}.${pathSegment(member.name)}`] = member;
+      }
     }
 
     // Namespace side: recurse into each namespace body.
@@ -278,11 +278,12 @@ function collectContainerExports(
         // Merged with a value (function/class/...): flatten namespace members as
         // `name.child` so they aren't shadowed by the value symbol.
         for (const [childName, childSym] of Object.entries(nsSymbols)) {
-          result[`${name}.${childName}`] = childSym;
+          const [, half, child] = /^(typeof )?(.*)$/s.exec(childName)!;
+          result[`${half ?? ''}${name}.${child}`] = childSym;
         }
       } else {
         const build = (): ApiSymbol =>
-          ({ kind: 'namespace', name, symbols: nsSymbols, ...(sameAs === undefined ? {} : { sameAs }) });
+          ({ kind: 'namespace', name, symbols: nsSymbols, ...(sameAs === undefined ? {} : { sameAs }), ...(foreign ? { external: true as const } : {}) });
         result[name] = repeats > before ? build() : sharedSymbol(file ?? moduleDecls[0], `${name}|namespace`, build);
       }
     }
@@ -391,21 +392,25 @@ function mergeInterfaceBlocks<T extends ApiInterfaceSymbol | ApiClassSymbol>(tar
   return merged;
 }
 
+// Paths join names with a dot and mark the value half of a name with `typeof `, so a
+// string name that holds either character is quoted, like a quoted member.
+const pathSegment = (name: string): string => (/[. ]/.test(name) ? JSON.stringify(name) : name);
+
 // Symbol IDs are local to a compiler run, and `#x` is only readable inside its class.
 // A string key can start with `#` too, so the declaration decides.
 function isHidden(p: MorphSymbol): boolean {
   return p.getName().startsWith('__@') || p.getDeclarations().some((d) => d.getFirstChildByKind(SyntaxKind.PrivateIdentifier));
 }
 
-function callableProperties(node: Node): { own: ApiSymbol[]; external: string[] } {
+function callableProperties(node: Node): ApiSymbol[] {
   // Members of a named or mapped type are listed too: moving an inline type into an
   // alias, an interface or a class must not look like a removal.
-  const visible = node.getType().getProperties().filter((p) => !isHidden(p) && !p.getDeclarations().some((d) =>
-    ts.getCombinedModifierFlags(d.compilerNode as ts.Declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected)));
-  const fromDependency = (p: MorphSymbol) => p.getDeclarations().some((d) => d.getSourceFile().isInNodeModules());
-  const external = visible.filter(fromDependency).map((p) => p.getName());
-  const own = visible.filter((p) => !fromDependency(p)).map((p): ApiSymbol => {
+  return node.getType().getProperties().filter((p) => !isHidden(p) && !p.getDeclarations().some((d) =>
+    ts.getCombinedModifierFlags(d.compilerNode as ts.Declaration) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected))).map((p): ApiSymbol => {
     const name = p.getName();
+    if (p.getDeclarations().some((d) => d.getSourceFile().isInNodeModules())) {
+      return { kind: 'variable', name, type: { text: 'unknown' }, external: true };
+    }
     return sharedSymbol<ApiSymbol>(node, `${name}|property`, () => {
       const propType = p.getTypeAtLocation(node);
       const declaration = p.getValueDeclaration() as { getTypeNode?: () => Node | undefined } | undefined;
@@ -417,7 +422,6 @@ function callableProperties(node: Node): { own: ApiSymbol[]; external: string[] 
         : { kind: 'variable', name, type: serializeType(propType, node, declaration?.getTypeNode?.()), ...flags };
     });
   });
-  return { own, external };
 }
 
 // Walks the export path of `name` link by link and answers false at the first
