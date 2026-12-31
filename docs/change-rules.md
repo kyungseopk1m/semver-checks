@@ -124,7 +124,7 @@ A published package is read from the declarations it ships, even when the tarbal
 ### Names, namespaces and duplicates
 
 - A name exported as both a type and a value appears as `Foo` for the type and `typeof Foo` for the value.
-- `export * as ns from "./file"` lists the exports of that file under `ns`. A namespace import of another package stays empty, and moving a file there needs review.
+- `export * as ns from "./file"` lists the exports of that file under `ns`. A namespace import of another package stays empty, and moving a file there needs review. A package that exports nothing else cannot be compared, and the comparison stops with an error.
 - Properties of a callable constant appear as `fn.property`. Those that come from a dependency's types are not compared, and a property that moves to a dependency needs review.
 - A string export name that holds a dot or a space is quoted in paths, as in `"a.b"`.
 - When modules re-export each other as namespaces, each module is listed once per entry point. A repeat is compared with that listing.
@@ -134,7 +134,7 @@ A published package is read from the declarations it ships, even when the tarbal
 
 ### Unresolved re-exports
 
-A missing export from an unresolved dependency gets a heuristic MAJOR. A named re-export covers only the listed names. A star re-export covers names from that dependency. Local exports and removals from resolved modules keep their usual classification.
+A missing export from an unresolved dependency gets a heuristic MAJOR. A named re-export covers only the listed names. A star re-export covers names from that dependency, or any name when it sits inside a namespace. Local exports and removals from resolved modules keep their usual classification.
 
 ### Version metadata
 
