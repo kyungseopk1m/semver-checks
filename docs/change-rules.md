@@ -117,15 +117,16 @@ Adding a key to `{ readonly START: "START" }` can break a consumer's `Record<key
 
 For automatic comparisons of two releases of the same npm package, the checker resolves the root as a NodeNext ESM consumer. If a previously typed root now resolves only to JavaScript because declarations are missing or hidden by `exports`, it reports a proven `entrypoint-removed`. Local build failures, empty declarations and worker failures remain extraction errors.
 
-Explicit declaration paths take priority. For runtime targets the resolver prefers `import` over `require`. Re-exporting a class with `export type` removes its constructor from the value exports.
+Explicit declaration paths take priority. For runtime targets the resolver reads the conditions that apply to an `import` in written order, then those of a `require`. Re-exporting a class with `export type` removes its constructor from the value exports.
 
 A published package is read from the declarations it ships, even when the tarball also contains source. A working tree is still read from its source.
 
 ### Names, namespaces and duplicates
 
 - A name exported as both a type and a value appears as `Foo` for the type and `typeof Foo` for the value.
-- `export * as ns from "./file"` lists the exports of that file under `ns`. A namespace import of another package stays empty.
-- Properties of a callable constant appear as `fn.property`, except those that come from a dependency's types. A property that moves to a dependency needs review.
+- `export * as ns from "./file"` lists the exports of that file under `ns`. A namespace import of another package stays empty, and moving a file there needs review.
+- Properties of a callable constant appear as `fn.property`. Those that come from a dependency's types are not compared, and a property that moves to a dependency needs review.
+- A string export name that holds a dot or a space is quoted in paths, as in `"a.b"`.
 - When modules re-export each other as namespaces, each module is listed once per entry point. A repeat is compared with that listing.
 - Declaration files that augment the package with `declare module`, such as `react/canary`, are left out of the types they extend unless the main entry point or the file that declares the type loads them. In a package without a root entry point, any entry point that leads to the type counts.
 - A change to one declaration is reported once, under the first path that reaches it. Added and removed names are listed for every entry point, unless one file serves several of them. A local alias such as `export { f, f as g }` counts as a second name.

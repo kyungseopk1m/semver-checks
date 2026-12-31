@@ -8,7 +8,7 @@ All notable changes to this project will be documented in this file.
 
 - Add `class-became-abstract` and `class-abstract-member-added` to exhaustive `ChangeKind` switches and mappings.
 - Expect new findings in releases that 0.18.0 passed. Namespaces, merged declarations and inline object types were partly unread before, so a gate that was green can fail on a real break.
-- A name exported as both a type and a value now has two symbol paths, `Foo` and `typeof Foo`. Regenerate saved snapshots on both sides before comparing them.
+- A name exported as both a type and a value now has two symbol paths, `Foo` and `typeof Foo`, and a string export name that holds a dot or a space is quoted. Regenerate saved snapshots on both sides before comparing them.
 
 ### Detection
 
@@ -20,7 +20,7 @@ All notable changes to this project will be documented in this file.
 
 - Read a published package from its declarations when the tarball also ships source or its own `tsconfig.json`. `@trpc/server` 11.15.0 → 11.22.1 no longer reports two false proven heritage changes, and the subpaths of `openai` are read from the files consumers get.
 - Ask for review instead of proving a removal when an interface member moves to or from a base the package does not export, or a class takes one over. `openai` 7.43.0 → 7.47.0 goes from 90 proven findings to 12.
-- When a published package names a declaration file it does not ship, read the next `exports` condition that applies to an `import`, as the compiler does.
+- When a published package names a declaration file it does not ship, read the next `exports` condition that applies to an `import`, or else to a `require`, as the compiler does.
 - Report a change to one declaration once instead of repeating it for every entry point or namespace. `zod` 4.1.0 → 4.3.6 goes from 504 findings to 335.
 - Match quoted member names such as `"~standard"` with the base they come from. This removes 34 more false proven findings from the `zod` comparison above.
 - Update ts-morph to 29 and clear 7 `npm audit` findings, two of them critical.
