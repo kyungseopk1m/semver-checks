@@ -55,7 +55,7 @@ Exit 2 means the command could not give a verdict. See the [CLI reference](docs/
 
 ### Why a MAJOR can pass a release check
 
-In 0.18.0, `ChangeKind` gained `class-heritage-changed` and `class-became-nominal`. A consumer with a `Record<ChangeKind, string>` must add both keys. This is a breaking change. For a package below 1.0 the release check requires a minor bump, so 0.17.2 → 0.18.0 passes. The [changelog](CHANGELOG.md) lists the upgrade steps.
+In 0.19.0, `ChangeKind` gained `class-became-abstract` and `class-abstract-member-added`. A consumer with a `Record<ChangeKind, string>` must add both keys. This is a breaking change. For a package below 1.0 the release check requires a minor bump, so 0.18.0 → 0.19.0 passes. The [changelog](CHANGELOG.md) lists the upgrade steps.
 
 ## CI integration
 
@@ -77,7 +77,7 @@ jobs:
         with:
           node-version: "22"
       - run: npm ci
-      - uses: kyungseopk1m/semver-checks@v0.18.0
+      - uses: kyungseopk1m/semver-checks@v0.19.0
         with:
           old: "your-package@latest"
           strict: "true"

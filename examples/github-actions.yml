@@ -19,7 +19,7 @@ jobs:
       - run: npm ci
 
       - name: Check for breaking changes
-        uses: kyungseopk1m/semver-checks@v0.18.0
+        uses: kyungseopk1m/semver-checks@v0.19.0
         with:
           old: "your-package@latest"
           strict: "true"
@@ -30,7 +30,7 @@ jobs:
       # A read-only fork token causes a warning. The check keeps its exit code.
       #
       # - name: Check the proposed bump
-      #   uses: kyungseopk1m/semver-checks@v0.18.0
+      #   uses: kyungseopk1m/semver-checks@v0.19.0
       #   with:
       #     old: "your-package@latest"
       #     declared: "auto"
