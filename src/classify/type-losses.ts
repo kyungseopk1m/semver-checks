@@ -106,7 +106,11 @@ export function findTypeLoss(
     return { target: (t as ts.TypeReference).target, args: checker.getTypeArguments(t as ts.TypeReference) };
   }
 
-  function visit(b: ts.Type, a: ts.Type, supplied: boolean, path: string, depth: number): TypeLoss | undefined {
+  // What the consumer hands over: a literal written in place is checked for excess keys,
+  // the result of a callback or the value of a promise is not.
+  type Supplied = false | 'literal' | 'value';
+
+  function visit(b: ts.Type, a: ts.Type, supplied: Supplied, path: string, depth: number): TypeLoss | undefined {
     if (b === a || depth > MAX_DEPTH) return undefined;
     const olds = objects(b);
     const news = objects(a);
@@ -126,7 +130,7 @@ export function findTypeLoss(
   }
 
   function visitObject(
-    b: ts.Type, a: ts.Type, siblings: ts.Type[], supplied: boolean, path: string, depth: number,
+    b: ts.Type, a: ts.Type, siblings: ts.Type[], supplied: Supplied, path: string, depth: number,
   ): TypeLoss | undefined {
     if (b === a) return undefined;
     const pair = `${(b as { id?: number }).id}:${(a as { id?: number }).id}:${supplied}`;
@@ -138,7 +142,8 @@ export function findTypeLoss(
     if (oldRef && newRef) {
       if (oldRef.target !== newRef.target) return undefined;
       for (let i = 0; i < Math.min(oldRef.args.length, newRef.args.length); i++) {
-        const found = visit(oldRef.args[i], newRef.args[i], supplied, path, depth + 1);
+        const found = visit(oldRef.args[i], newRef.args[i],
+          supplied && !checker.isArrayType(b) && !checker.isTupleType(b) ? 'value' : supplied, path, depth + 1);
         if (found) return found;
       }
       return undefined;
@@ -157,7 +162,7 @@ export function findTypeLoss(
       const next = a.getProperty(prop.name);
       if (!next) {
         if (covers(a, prop.name) || (supplied && allowed(prop.name))) continue;
-        const loss = { reason: `'${key}' was removed`, proven: !onlyUndefined(typeOf(prop)) };
+        const loss = { reason: `'${key}' was removed`, proven: supplied !== 'value' && !onlyUndefined(typeOf(prop)) };
         if (loss.proven) return loss;
         review ??= loss;
         continue;
@@ -187,11 +192,11 @@ export function findTypeLoss(
           return { reason: `'${path || 'the function'}' no longer takes argument ${i + 1}`, proven: true };
         }
         if (oldParams.length > 1 || newParams.length > 1) continue;
-        const found = visit(oldParams[0], newParams[0], !supplied,
+        const found = visit(oldParams[0], newParams[0], supplied ? false : 'literal',
           `${path}(${oldCall.parameters[i]?.name ?? i})`, depth + 1);
         if (found) return found;
       }
-      return visit(oldCall.getReturnType(), newCall.getReturnType(), supplied, `${path}()`, depth + 1);
+      return visit(oldCall.getReturnType(), newCall.getReturnType(), supplied && 'value', `${path}()`, depth + 1);
     }
     return undefined;
   }
@@ -218,5 +223,5 @@ export function findTypeLoss(
     return undefined;
   }
 
-  return visit(before, after, input, '', 0) ?? review;
+  return visit(before, after, input && 'literal', '', 0) ?? review;
 }

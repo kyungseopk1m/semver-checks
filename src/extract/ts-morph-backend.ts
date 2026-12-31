@@ -85,6 +85,7 @@ export function extractFromPath(projectPath: string, entry?: string | string[], 
   const byFile = new Map<SourceFile, Record<string, ApiSymbol>>();
   for (const [subpath, file] of Object.entries(entryFiles)) {
     currentEntry = file;
+    currentRoot = projectPath;
     entryExports = new Map();
     listedAt = new Map();
     const own = byFile.get(file) ?? collectFileExports(file);
@@ -179,6 +180,7 @@ let repeats = 0;
 // What a `declare module` block adds depends on the files an entry point loads, so a
 // listing that met one is only kept for that entry.
 let currentEntry: SourceFile;
+let currentRoot: string;
 let entryExports = new Map<SourceFile, Record<string, ApiSymbol>>();
 let augmented = 0;
 function collectFileExports(file: SourceFile, enclosing: Map<Node, string[]> = new Map(), at: string[] = []): Record<string, ApiSymbol> {
@@ -384,15 +386,24 @@ function fileLinks(project: Project): Map<string, SourceFile[]> {
     getFileIncludeReasons(): Map<string, Array<{ file?: string }>>;
   }).getFileIncludeReasons();
   const add = (from: string, target: SourceFile): void => void links.set(from, [...(links.get(from) ?? []), target]);
+  const name = readPackageName(currentRoot);
+  const hasExportsMap = name !== null &&
+    JSON.parse(fs.readFileSync(path.join(currentRoot, 'package.json'), 'utf-8')).exports != null;
+  const resolve = (specifier: string, from: string): string | undefined => ts.resolveModuleName(
+    specifier, from, project.getCompilerOptions(), project.getModuleResolutionHost()).resolvedModule?.resolvedFileName;
   for (const target of project.getSourceFiles()) {
     if (target.isInNodeModules()) continue;
     for (const { file } of reasons.get(pathKey(target)) ?? []) if (file) add(file, target);
-    // `<reference types="own-name/sub" />` resolves only once the package is installed.
-    for (const reference of target.getTypeReferenceDirectives()) {
-      const own = ts.resolveModuleName(reference.getFileName(), target.getFilePath(), project.getCompilerOptions(),
-        project.getModuleResolutionHost()).resolvedModule;
-      const file = own && project.getSourceFile(own.resolvedFileName);
-      if (file && !file.isInNodeModules()) add(pathKey(target), file);
+    // A package that calls itself by name resolves fully only once it is installed.
+    // Without an `exports` map that name is a plain path below the package.
+    if (name === null) continue;
+    for (const specifier of [...target.getTypeReferenceDirectives().map((r) => r.getFileName()),
+      ...target.getImportStringLiterals().map((s) => s.getLiteralValue())]) {
+      if (specifier !== name && !specifier.startsWith(`${name}/`)) continue;
+      const own = resolve(specifier, target.getFilePath()) ??
+        (hasExportsMap ? undefined : resolve(`.${specifier.slice(name.length)}`, path.join(currentRoot, 'index.d.ts')));
+      const file = own && project.getSourceFile(own);
+      if (file) add(pathKey(target), file);
     }
   }
   return links;
@@ -481,12 +492,19 @@ function callableProperties(node: Node): ApiSymbol[] {
       const declaration = p.getValueDeclaration() as { getTypeNode?: () => Node | undefined } | undefined;
       const flags = { ...(isReadonlySymbol(p.compilerSymbol) ? { isReadonly: true as const } : {}), valueExport: true as const };
       const checker = node.getProject().getTypeChecker().compilerObject;
-      const needsReceiver = propType.getCallSignatures().every(({ compilerSignature: { thisParameter } }: any) =>
-        thisParameter && !checker.isTypeAssignableTo(checker.getVoidType(),
-          checker.getTypeOfSymbolAtLocation(thisParameter, node.compilerNode)));
-      return propType.getCallSignatures().length > 0
-        ? { ...convertFunctionType(name, propType, node), ...flags, ...(needsReceiver ? { needsReceiver: true as const } : {}) }
-        : { kind: 'variable', name, type: serializeType(propType, node, declaration?.getTypeNode?.()), ...flags };
+      const calls = propType.getCallSignatures();
+      if (calls.length > 0) {
+        const symbol = convertFunctionType(name, propType, node);
+        const signatures = symbol.signatures.map((s, i) => {
+          const { thisParameter } = calls[i].compilerSignature as ts.Signature & { thisParameter?: ts.Symbol };
+          return thisParameter && !checker.isTypeAssignableTo(checker.getVoidType(),
+            checker.getTypeOfSymbolAtLocation(thisParameter, node.compilerNode)) ? { ...s, needsReceiver: true as const } : s;
+        });
+        return { ...symbol, signatures, ...flags };
+      }
+      const written = p.getDeclarations().find(Node.isSetAccessorDeclaration)?.getParameters()[0]?.getType().compilerType;
+      return { kind: 'variable', name, type: serializeType(propType, node, declaration?.getTypeNode?.()), ...flags,
+        ...(written && !checker.isTypeAssignableTo(propType.compilerType, written) ? { narrowWrite: true as const } : {}) };
     });
   });
 }

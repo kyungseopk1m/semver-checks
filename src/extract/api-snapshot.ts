@@ -42,6 +42,8 @@ export interface ApiFunctionSignature {
     union?: Array<{ text: string; independent: boolean }>;
   };
   typeParameters: ApiTypeParameter[];
+  // A call on its own, without the callable constant that holds the function, is rejected.
+  needsReceiver?: true;
 }
 
 export interface ApiFunctionSymbol {
@@ -51,8 +53,6 @@ export interface ApiFunctionSymbol {
   // Members can exist without being listed: a package behind the declaration did not
   // resolve, or an index signature answers for any name. Set on callable constants.
   openEnded?: true;
-  // A property of a callable constant that declares a `this` parameter.
-  needsReceiver?: true;
   // A readonly property of a callable constant.
   isReadonly?: true;
   // See `valueExport` on ApiClassSymbol.
@@ -250,6 +250,8 @@ export interface ApiVariableSymbol {
   type: SerializedType;
   // A readonly property of a callable constant.
   isReadonly?: true;
+  // Its setter takes less than its getter returns.
+  narrowWrite?: true;
   // A property that a callable constant gets from a dependency's types, listed by name
   // only: a comparison can find the dependency installed on one side only.
   external?: true;

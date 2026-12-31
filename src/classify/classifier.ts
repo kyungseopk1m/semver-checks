@@ -646,7 +646,9 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
         changes.push({ kind: 'variable-type-changed', severity: 'major', symbolPath: name,
           message: `'${name}' became readonly`, confidence: 'heuristic' });
       }
-      if (!oldSym.needsReceiver && next.needsReceiver) {
+      const [had, has] = [oldSym, next].map((f) => f.signatures.filter((s) => !s.needsReceiver)
+        .map((s) => s.parameters.map((p) => `${p.isRest} ${p.isOptional} ${p.type.text}`).join()));
+      if (has.length < next.signatures.length && had.some((call) => !has.includes(call))) {
         changes.push({ kind: 'param-type-changed', severity: 'major', symbolPath: name,
           message: `'${name}' can no longer be called without its receiver`, confidence: 'heuristic' });
       }
@@ -2463,10 +2465,10 @@ function classifyVariableChanges(name: string, oldVar: ApiVariableSymbol, newVar
     message: losses.join(', '),
     oldValue: oldVar.type.text, newValue: newVar.type.text,
   }];
-  if (!oldVar.isReadonly && newVar.isReadonly) return [{
+  if (!oldVar.isReadonly && (newVar.isReadonly || (newVar.narrowWrite && !oldVar.narrowWrite))) return [{
     kind: 'variable-type-changed', severity: 'major', symbolPath: name,
-    message: `'${name}' became readonly`,
-    oldValue: oldVar.type.text, newValue: `readonly ${newVar.type.text}`,
+    message: newVar.isReadonly ? `'${name}' became readonly` : `'${name}' no longer accepts every value it returns`,
+    oldValue: oldVar.type.text, newValue: `${newVar.isReadonly ? 'readonly ' : ''}${newVar.type.text}`,
     ...gradedConfidence(oldVar.type.text === newVar.type.text
       ? 'heuristic' : typeChangeConfidence(compareTypeText(oldVar.type.text, newVar.type.text), 'invariant')),
   }];
