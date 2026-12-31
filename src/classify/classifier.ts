@@ -646,6 +646,10 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
         changes.push({ kind: 'variable-type-changed', severity: 'major', symbolPath: name,
           message: `'${name}' became readonly`, confidence: 'heuristic' });
       }
+      if (!oldSym.needsReceiver && next.needsReceiver) {
+        changes.push({ kind: 'param-type-changed', severity: 'major', symbolPath: name,
+          message: `'${name}' can no longer be called without its receiver`, confidence: 'heuristic' });
+      }
       return changes;
     }
     case 'interface':

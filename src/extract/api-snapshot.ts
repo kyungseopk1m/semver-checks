@@ -51,6 +51,8 @@ export interface ApiFunctionSymbol {
   // Members can exist without being listed: a package behind the declaration did not
   // resolve, or an index signature answers for any name. Set on callable constants.
   openEnded?: true;
+  // A property of a callable constant that declares a `this` parameter.
+  needsReceiver?: true;
   // A readonly property of a callable constant.
   isReadonly?: true;
   // See `valueExport` on ApiClassSymbol.

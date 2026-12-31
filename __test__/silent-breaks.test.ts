@@ -672,6 +672,83 @@ describe('second review', () => {
       .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: './a#I.b' })]);
   });
 
+  describe('with a type that another file extends', () => {
+    const manifest = JSON.stringify({ name: 'pkg', exports: { '.': { types: './index.d.ts' }, './api': { types: './api.d.ts' } } });
+
+    it('reports a member that only the root still loads', async () => {
+      const release = (own: string, added: string) => ({
+        'package.json': manifest,
+        'index.d.ts': "export declare function create(): import('./extra.js').Client;",
+        'api.d.ts': `export interface Api { id: number; ${own} }`,
+        'extra.d.ts': `import type { Api } from './api.js'; export interface Client { api: Api } ${added}`,
+      });
+      expect(await changes(release('x: string', ''), release('', "declare module './api.js' { interface Api { x: string } }")))
+        .toContainEqual(expect.objectContaining({ kind: 'property-removed', symbolPath: './api#Api.x', severity: 'major' }));
+    });
+
+    it('keeps a member that the subpath still loads', async () => {
+      const release = (load: string) => ({
+        'package.json': manifest,
+        'index.d.ts': "export declare function create(): import('./client.js').Client; export * as all from './api.js';",
+        'api.d.ts': "import './plugin.js'; export { Api } from './core.js';",
+        'core.d.ts': 'export interface Api { id: number }',
+        'plugin.d.ts': "import './core.js'; declare module './core.js' { interface Api { x: string } }",
+        'client.d.ts': `${load} export interface Client { id: number }`,
+      });
+      expect(await changes(release("import './plugin.js';"), release(''))).toEqual([]);
+    });
+
+    it('keeps a member loaded through a reference path', async () => {
+      const release = (index: string) => ({
+        'index.d.ts': `${index} export { Api } from './core.js';`,
+        'core.d.ts': 'export interface Api { id: number }',
+        'extra.d.ts': "export interface Opt { a: 1 } declare module './core.js' { interface Api { x: string } }",
+      });
+      expect(await changes(release("export declare const o: import('./extra.js').Opt;"), release('/// <reference path="./extra.d.ts" />\nexport declare const o: { a: 1 };')))
+        .not.toContainEqual(expect.objectContaining({ kind: 'property-removed' }));
+    });
+
+    it.each([
+      ['a namespace', "export * as ns from './core.js';", './api#ns.Api.x'],
+      ['a namespace around it', "export * as mid from './mid.js';", './api#mid.core.Api.x'],
+    ])('reads %s again for an entry point that loads other files', async (_, api, symbolPath) => {
+      const release = (added: string) => ({
+        'package.json': manifest,
+        'index.d.ts': "import './plugin.js'; export * as ns from './core.js'; export * as mid from './mid.js';",
+        'api.d.ts': api,
+        'mid.d.ts': "export * as core from './core.js';",
+        'core.d.ts': `export interface Api { id: number; ${added} }`,
+        'plugin.d.ts': `import './core.js'; declare module './core.js' { interface Api { ${added ? '' : 'x: string'} } }`,
+      });
+      const result = await changes(release('x: string'), release(''));
+      expect(result.map((c) => c.symbolPath)).toEqual([symbolPath]);
+    });
+  });
+
+  it.each([
+    ['Readonly', 'let debug: boolean;', '(() => void) & Readonly<{ debug: boolean }>', 'lib.f.debug = true;'],
+    ['a getter', 'let debug: boolean;', '{ (): void; get debug(): boolean }', 'lib.f.debug = true;'],
+    ['a receiver', 'function reset(): void;', '{ (): void; reset(this: { a: 1 }): void }', 'const { reset } = lib.f; reset();'],
+  ])('reports a namespace member that gains %s in a callable constant', async (_, member, after, use) => {
+    const result = await oneBreak(`export declare function f(): void; export declare namespace f { ${member} }`, `export declare const f: ${after};`, `${lib} ${use}`);
+    expect(result).toContainEqual(expect.objectContaining({ severity: 'major', confidence: 'heuristic' }));
+  });
+
+  it('accepts a receiver that was already there', async () => {
+    const release = (more: string) => `export declare const f: { (): void; reset(this: { a: 1 }): void; ${more} };`;
+    expect((await changes(release(''), release('x: string'))).filter((c) => c.severity === 'major')).toEqual([]);
+  });
+
+  it.each([
+    ['a setter', '{ (): void; get debug(): boolean; set debug(v: boolean) }', 'lib.f.debug = true;'],
+    ['a mapped type that drops readonly', '(() => void) & Writable<{ readonly debug: boolean }>', 'lib.f.debug = true;'],
+    ['a void receiver', '{ (): void; debug: boolean; reset(this: void): void }', 'const { reset } = lib.f; reset();'],
+  ])('accepts %s in a callable constant', async (_, after, use) => {
+    const before = 'export declare const f: { (): void; debug: boolean; reset(): void };';
+    const type = after.includes('reset') ? after : `${after} & { reset(): void }`;
+    expect(await compatible(before, `type Writable<T> = { -readonly [K in keyof T]: T[K] }; export declare const f: ${type}; export {};`, `${lib} ${use}`)).toEqual([]);
+  });
+
   it('follows a callable constant property into a class', async () => {
     const release = (keyword: string) => `${keyword} P { x: string } export declare const f: (() => void) & P; export {};`;
     expect(await compatible(release('interface'), release('declare class'), `${lib} lib.f(); lib.f.x = '';`)).toEqual([]);
