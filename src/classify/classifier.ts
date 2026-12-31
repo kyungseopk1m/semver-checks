@@ -344,6 +344,13 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
 const exportedName = (listed: string): string =>
   plainName(/^(?:typeof )?("(?:[^"\\]|\\.)*"|[^.]*)/.exec(listed)![1]);
 
+// Only a function lists its members under names of their own, without the ones that every
+// function has. A type has none a consumer could read.
+const canHoldUnlisted = (owner: ApiSymbol, member: string): boolean => {
+  if (owner.kind === 'interface' || owner.kind === 'type-alias') return false;
+  return owner.kind !== 'function' || !!owner.openEnded || member === 'prototype' || member in Function.prototype;
+};
+
 const isDependencyProperty = (symbol?: ApiSymbol): boolean => symbol?.kind === 'variable' && !!symbol.external;
 
 const movedToDependency = (symbolPath: string, before: ApiSymbol): ApiChange => ({
@@ -366,10 +373,13 @@ function classifySymbolMap(
   const [oldSymbols, newSymbols] = alignTypeAndValue(before, after);
   const repeated = (name: string): boolean => !!nested && !!directPairs.get(oldSymbols[name])?.has(newSymbols[name]);
 
-  // The members of these owners are not all listed, so a missing one proves nothing.
-  const openOwners = Object.entries(newSymbols)
-    .filter(([, s]) => isUnresolved(s) || ((s.kind === 'variable' || s.kind === 'function') && s.openEnded))
-    .map(([owner]) => `${owner.replace(/(^|\.)typeof /, '$1')}.`);
+  const pathOf = (name: string): string => name.replace(/(^|\.)typeof /, '$1');
+  const byPath = new Map<string, ApiSymbol[]>();
+  for (const [name, symbol] of Object.entries(newSymbols)) byPath.set(pathOf(name), [...byPath.get(pathOf(name)) ?? [], symbol]);
+  // An unresolved name can stand for both a type and a value.
+  const mayRemain = (path: string): boolean => !!byPath.get(path)?.some(isUnresolved) ||
+    [...path.matchAll(/\./g)].some(({ index }) =>
+      byPath.get(path.slice(0, index))?.some((owner) => canHoldUnlisted(owner, path.slice(index + 1))));
 
   // What comes from a dependency has nothing to compare. What moved there is still
   // worth a look. A name that did not resolve before counts as not exported.
@@ -386,8 +396,7 @@ function classifySymbolMap(
   for (const name of Object.keys(oldSymbols)) {
     if (!newSymbols[name] && !repeated(name)) {
       const dependency = unresolvedOrigin?.(name);
-      const listed = `${name.replace(/(^|\.)typeof /, '$1')}.`;
-      const unknown = nested === 'open' || openOwners.some((owner) => listed.startsWith(owner));
+      const unknown = nested === 'open' || mayRemain(pathOf(name));
       changes.push({
         kind: 'export-removed',
         severity: 'major',

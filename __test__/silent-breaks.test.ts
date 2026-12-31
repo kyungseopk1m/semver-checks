@@ -936,13 +936,42 @@ describe('second review', () => {
     expect(result.filter((c) => c.severity === 'major' && c.confidence === 'proven')).toEqual([]);
   });
 
-  it('asks for review when an index signature takes over a property', async () => {
+  it.each([
+    ['string', 'x: string', '(() => void) & Record<string, string>', 'lib.f.x'],
+    ['number', '0: string', '{ (): void; [k: number]: string }', 'lib.f[0]'],
+    ['pattern', '"data-id": string', '{ (): void; [k: `data-${string}`]: string }', 'lib.f["data-id"]'],
+  ])('asks for review when a %s index signature takes over a property', async (_, before, after, read) => {
     const result = await compatible(
-      'export declare const f: { (): void; x: string };',
-      'export declare const f: (() => void) & Record<string, string>;',
-      `${lib} lib.f(); const s: string = lib.f.x;`,
+      `export declare const f: { (): void; ${before} };`,
+      `export declare const f: ${after};`,
+      `${lib} lib.f(); const s: string = ${read};`,
     );
-    expect(result).toEqual([expect.objectContaining({ symbolPath: 'f.x', confidence: 'heuristic' })]);
+    expect(result).toEqual([expect.objectContaining({ kind: 'export-removed', confidence: 'heuristic' })]);
+  });
+
+  it.each([
+    ['every function has', '{ (): void; name: string }', 'const f: { (): void };', 'lib.f.name'],
+    ['a class keeps as a static', '{ (): object; new(): object; x: string }', 'class f { static x: string; }', 'lib.f.x'],
+    ['an object keeps', '{ (): void; x: string }', 'const f: { readonly x: string };', 'lib.f.x'],
+  ])('asks for review of a property that %s', async (_, before, after, read) => {
+    const result = await compatible(`export declare const f: ${before};`, `export declare ${after}`, `${lib} const s: string = ${read};`);
+    expect(result).toContainEqual(expect.objectContaining({ kind: 'export-removed', confidence: 'heuristic' }));
+    expect(result.filter((c) => c.severity === 'major' && c.confidence === 'proven')).toEqual([]);
+  });
+
+  it('proves the removal of a property when only a type keeps the name', async () => {
+    const result = await oneBreak(
+      'export declare function f(): void; export declare namespace f { const x: string; }',
+      'export interface f { x: string }',
+      `${lib} lib.f.x;`,
+    );
+    expect(result).toContainEqual(expect.objectContaining({ symbolPath: 'f.x', confidence: 'proven' }));
+  });
+
+  it('proves the removal of a type that shares its name with an open constant', async () => {
+    const value = 'export declare const f: { (): void; [k: string]: unknown };';
+    expect(await oneBreak(`export interface f { id: number } ${value}`, value, `${lib} const x: lib.f = { id: 1 };`))
+      .toContainEqual(expect.objectContaining({ kind: 'export-removed', symbolPath: 'f', confidence: 'proven' }));
   });
 
   it('reads what a consumer calls on an export with a quoted name', async () => {
@@ -974,8 +1003,6 @@ describe('second review', () => {
     });
 
     it('still proves a removal the dependency cannot explain', async () => {
-      expect(await changes('export declare const c: { (): void; own: string };', 'export declare const c: string;'))
-        .toContainEqual(expect.objectContaining({ symbolPath: 'c.own', confidence: 'proven' }));
       const callable = (x: string) => ({ 'index.d.ts': `import './gone.js'; export declare const c: { (): void; ${x} };` });
       expect(await changes(callable('own: string'), callable('')))
         .toEqual([expect.objectContaining({ symbolPath: 'c.own', confidence: 'proven' })]);
@@ -991,6 +1018,15 @@ describe('second review', () => {
       const files = (x: string) => ({ 'index.d.ts': `import type { Dep } from 'dep'; export * as m from './m.js'; export declare const d: Dep;`, 'm.d.ts': `import './gone.js'; ${keep} ${x}` });
       expect(await changes(files('export declare const own: string;'), files('')))
         .toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: 'm.own', confidence: 'proven' })]);
+    });
+
+    it('proves a removal when only a dependency has something missing', async () => {
+      const files = (x: string) => ({
+        ...dep, 'node_modules/dep/index.d.ts': "import type { Gone } from 'gone'; export interface Dep { gone: Gone }",
+        'index.d.ts': `import type { Dep } from 'dep'; export declare const c: { (dep: Dep): void; ${x} };`,
+      });
+      expect(await changes(files('own: string'), files('')))
+        .toEqual([expect.objectContaining({ symbolPath: 'c.own', confidence: 'proven' })]);
     });
 
     it('proves a removal next to a dependency that never resolved', async () => {
@@ -1050,6 +1086,8 @@ describe('second review', () => {
         { 'index.d.ts': `export { Api } from 'dep'; ${keep}` }, 'typeof Api'],
       ['a type in another file', { 'index.d.ts': `import type { Api } from './inner.js'; export declare const api: Api; ${keep}`, 'inner.d.ts': 'export interface Api { (): void; x: string }' },
         { 'index.d.ts': `import type { Api } from './inner.js'; export declare const api: Api; ${keep}`, 'inner.d.ts': "import type { Dep } from 'dep'; export interface Api extends Dep { (): void }" }, 'api.x'],
+      ['a type named with import()', { 'index.d.ts': `export declare const api: import('./inner.js').Api; ${keep}`, 'inner.d.ts': 'export interface Api { (): void; x: string }' },
+        { 'index.d.ts': `export declare const api: import('./inner.js').Api; ${keep}`, 'inner.d.ts': "import type { Dep } from 'dep'; export interface Api extends Dep { (): void }" }, 'api.x'],
       ['a base interface', { 'index.d.ts': `interface Api { (): void; x: string } export declare const api: Api; ${keep} export {};` },
         { 'index.d.ts': `import type { Dep } from 'dep'; interface Api extends Dep { (): void } export declare const api: Api; ${keep} export {};` }, 'api.x'],
       ['a key list', { 'index.d.ts': `export declare const api: (() => void) & Record<'x', string>; ${keep}` },

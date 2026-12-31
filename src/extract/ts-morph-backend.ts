@@ -248,7 +248,7 @@ function collectContainerExports(
       // `const f: { (x: string): void; version: string }` is read as a function, so
       // its properties are listed the way a merged namespace lists its members.
       const callable = converted.kind === 'function' && Node.isVariableDeclaration(decls[0]);
-      if (callable && (decls[0].getType().getStringIndexType() || needsMissingPackage(decls[0].getSourceFile()))) flags.openEnded = true;
+      if (callable && (hasIndexSignature(decls[0]) || needsMissingPackage(decls[0].getSourceFile()))) flags.openEnded = true;
       result[key] = sharedSymbol(decls[0], `${name}|${Object.keys(flags)}`,
         () => ({ ...converted, ...flags }) as ApiSymbol);
       if (callable) {
@@ -336,6 +336,11 @@ function withoutAugmentations(declarations: Node[]): Node[] {
   return own.length > 0 ? own : declarations.filter((d) => d.getSourceFile() === declarations[0].getSourceFile());
 }
 
+function hasIndexSignature(declaration: Node): boolean {
+  const checker = declaration.getProject().getTypeChecker().compilerObject;
+  return checker.getIndexInfosOfType(declaration.getType().compilerType).length > 0;
+}
+
 // Whether a file, or one it loads, imports from a package that did not resolve. The type
 // of a callable constant can then lack properties in more ways than are worth tracing.
 const missingPackage = new WeakMap<SourceFile, boolean>();
@@ -356,10 +361,8 @@ function loadedWith(root: SourceFile): Set<SourceFile> {
   if (loaded) return loaded;
   loadedFiles.set(root, (loaded = new Set([root])));
   for (const next of loaded) {
-    for (const link of [...next.getImportDeclarations(), ...next.getExportDeclarations()]) {
-      const target = link.getModuleSpecifierSourceFile();
-      if (target && !target.isInNodeModules()) loaded.add(target);
-    }
+    // `import('./x.js').T` in a type loads a file as much as a declaration does.
+    for (const target of next.getReferencedSourceFiles()) if (!target.isInNodeModules()) loaded.add(target);
   }
   return loaded;
 }
