@@ -646,9 +646,11 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
         changes.push({ kind: 'variable-type-changed', severity: 'major', symbolPath: name,
           message: `'${name}' became readonly`, confidence: 'heuristic' });
       }
-      const [had, has] = [oldSym, next].map((f) => f.signatures.filter((s) => !s.needsReceiver)
-        .map((s) => s.parameters.map((p) => `${p.isRest} ${p.isOptional} ${p.type.text}`).join()));
-      if (has.length < next.signatures.length && had.some((call) => !has.includes(call))) {
+      const call = (s: ApiFunctionSignature): string => [...s.typeParameters.map((t) => t.constraint?.text),
+        ...s.parameters.map((p) => `${p.isRest} ${p.isOptional} ${p.type.text}`)].join();
+      const [had, has] = [oldSym, next].map((f) => f.signatures.filter((s) => !s.needsReceiver).map(call));
+      if (had.length > 0 && (has.length === 0 ||
+          next.signatures.some((s) => s.needsReceiver && had.includes(call(s)) && !has.includes(call(s))))) {
         changes.push({ kind: 'param-type-changed', severity: 'major', symbolPath: name,
           message: `'${name}' can no longer be called without its receiver`, confidence: 'heuristic' });
       }
@@ -871,6 +873,7 @@ function compareFunctionSignature(
   newSig: ApiFunctionSignature,
   extraTypeParameters?: { old: ApiTypeParameter[]; new: ApiTypeParameter[] },
   extraRename?: Map<string, string> | null,
+  overloaded = false,
 ): ApiChange[] {
   const changes: ApiChange[] = [];
   const oldParams = oldSig.parameters;
@@ -1029,7 +1032,9 @@ function compareFunctionSignature(
             oldValue: oldP.type.text,
             newValue: newP.type.text,
             ...gradedConfidence(!relation && shorterCallback(oldP.type.text, newP.type.text)
-              ? 'proven' : typeChangeConfidence(relation, 'param')),
+              ? 'proven'
+              // Another overload can still take the argument.
+              : overloaded && relation?.loss && relation.oldToNew ? 'heuristic' : typeChangeConfidence(relation, 'param')),
           });
         }
       }
@@ -1150,7 +1155,7 @@ function classifyFunctionChanges(name: string, oldFn: ApiFunctionSymbol, newFn: 
   )) {
     const oldSig = oldFn.signatures[oi];
     const newSig = newFn.signatures[ni];
-    changes.push(...compareFunctionSignature(name, oldSig, newSig));
+    changes.push(...compareFunctionSignature(name, oldSig, newSig, undefined, undefined, newFn.signatures.length > 1));
     changes.push(...classifyTypeParamChanges(name, oldSig.typeParameters, newSig.typeParameters, 'callable'));
   }
 
@@ -1624,6 +1629,7 @@ function classifyInterfaceChanges(
           newSig,
           { old: oldIf.typeParameters, new: newIf.typeParameters },
           containerRename,
+          newMethod.signatures.length > 1,
         ),
       );
       rawSigChanges.push(...classifyTypeParamChanges(`${name}.${methodName}`, oldSig.typeParameters, newSig.typeParameters, 'callable'));
@@ -1825,7 +1831,7 @@ function classifySingleClassMethodChange(
     const newSig = newMethod.signatures[ni];
     if (!oldSig || !newSig) continue;
     rawSigChanges.push(
-      ...compareFunctionSignature(symbolPath, oldSig, newSig, classTPs, containerRename ?? null),
+      ...compareFunctionSignature(symbolPath, oldSig, newSig, classTPs, containerRename ?? null, newMethod.signatures.length > 1),
     );
     rawSigChanges.push(...classifyTypeParamChanges(symbolPath, oldSig.typeParameters, newSig.typeParameters, 'callable'));
   }
@@ -2301,7 +2307,7 @@ function classifyClassChanges(
 
     const ctorPairCount = Math.min(oldCtors.length, newCtors.length);
     for (let i = 0; i < ctorPairCount; i++) {
-      const ctorSubChanges = compareFunctionSignature(`${name}.constructor`, oldCtors[i], newCtors[i], classTPs, containerRename);
+      const ctorSubChanges = compareFunctionSignature(`${name}.constructor`, oldCtors[i], newCtors[i], classTPs, containerRename, newCtors.length > 1);
       if (ctorSubChanges.length > 0) {
         const oldCtorParams = oldCtors[i].parameters.map((p) => `${p.name}: ${p.type.text}`).join(', ');
         const newCtorParams = newCtors[i].parameters.map((p) => `${p.name}: ${p.type.text}`).join(', ');

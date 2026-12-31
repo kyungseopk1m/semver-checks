@@ -387,22 +387,21 @@ function fileLinks(project: Project): Map<string, SourceFile[]> {
   }).getFileIncludeReasons();
   const add = (from: string, target: SourceFile): void => void links.set(from, [...(links.get(from) ?? []), target]);
   const name = readPackageName(currentRoot);
-  const hasExportsMap = name !== null &&
-    JSON.parse(fs.readFileSync(path.join(currentRoot, 'package.json'), 'utf-8')).exports != null;
-  const resolve = (specifier: string, from: string): string | undefined => ts.resolveModuleName(
-    specifier, from, project.getCompilerOptions(), project.getModuleResolutionHost()).resolvedModule?.resolvedFileName;
+  // A package that calls itself by name resolves fully only once it is installed, so the
+  // compiler is shown the files where an installation would put them.
+  const host = project.getModuleResolutionHost();
+  const installed = `/__installed__/node_modules/${name}`;
+  const real = (file: string): string => file.startsWith(`${installed}/`) ? path.join(currentRoot, file.slice(installed.length)) : file;
   for (const target of project.getSourceFiles()) {
     if (target.isInNodeModules()) continue;
     for (const { file } of reasons.get(pathKey(target)) ?? []) if (file) add(file, target);
-    // A package that calls itself by name resolves fully only once it is installed.
-    // Without an `exports` map that name is a plain path below the package.
-    if (name === null) continue;
     for (const specifier of [...target.getTypeReferenceDirectives().map((r) => r.getFileName()),
       ...target.getImportStringLiterals().map((s) => s.getLiteralValue())]) {
       if (specifier !== name && !specifier.startsWith(`${name}/`)) continue;
-      const own = resolve(specifier, target.getFilePath()) ??
-        (hasExportsMap ? undefined : resolve(`.${specifier.slice(name.length)}`, path.join(currentRoot, 'index.d.ts')));
-      const file = own && project.getSourceFile(own);
+      const own = ts.resolveModuleName(specifier, '/__installed__/index.ts', project.getCompilerOptions(), {
+        fileExists: (f) => host.fileExists(real(f)), readFile: (f) => host.readFile(real(f)),
+      }).resolvedModule;
+      const file = own && project.getSourceFile(real(own.resolvedFileName));
       if (file) add(pathKey(target), file);
     }
   }
@@ -478,6 +477,10 @@ function isHidden(p: MorphSymbol): boolean {
   return p.getName().startsWith('__@') || p.getDeclarations().some((d) => d.getFirstChildByKind(SyntaxKind.PrivateIdentifier));
 }
 
+function isInstantiated(p: MorphSymbol): boolean {
+  return p.getDeclarations().every((d) => (d.compilerNode as ts.Node & { symbol?: ts.Symbol }).symbol !== p.compilerSymbol);
+}
+
 function callableProperties(node: Node): ApiSymbol[] {
   // Members of a named or mapped type are listed too: moving an inline type into an
   // alias, an interface or a class must not look like a removal.
@@ -502,9 +505,10 @@ function callableProperties(node: Node): ApiSymbol[] {
         });
         return { ...symbol, signatures, ...flags };
       }
+      // An instantiated member has no declaration of its own to read the written type from.
       const written = p.getDeclarations().find(Node.isSetAccessorDeclaration)?.getParameters()[0]?.getType().compilerType;
       return { kind: 'variable', name, type: serializeType(propType, node, declaration?.getTypeNode?.()), ...flags,
-        ...(written && !checker.isTypeAssignableTo(propType.compilerType, written) ? { narrowWrite: true as const } : {}) };
+        ...(written && !isInstantiated(p) && !checker.isTypeAssignableTo(propType.compilerType, written) ? { narrowWrite: true as const } : {}) };
     });
   });
 }

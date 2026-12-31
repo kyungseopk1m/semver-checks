@@ -712,6 +712,28 @@ describe('second review', () => {
       expect(await changes(release("import './plugin.js';"), release(load))).toEqual([]);
     });
 
+    describe('through typesVersions', () => {
+      const release = (versions: boolean, core: string, files: Record<string, string>) => ({
+        'package.json': JSON.stringify({ name: 'pkg', types: './index.d.ts',
+          ...(versions ? { typesVersions: { '*': { plugin: ['types/plugin.d.ts'] } } } : {}) }),
+        'index.d.ts': "import 'pkg/plugin'; export { Api } from './core.js';",
+        'core.d.ts': `export interface Api { id: number; ${core} }`,
+        ...files,
+      });
+      const plugin = (from: string) => `import '${from}/core.js'; declare module '${from}/core.js' { interface Api { x: string } }`;
+
+      it('keeps a member whose file moved', async () => {
+        expect(await changes(release(false, '', { 'plugin.d.ts': plugin('.') }), release(true, '', { 'types/plugin.d.ts': plugin('..') })))
+          .toEqual([]);
+      });
+
+      it('reports a removed member that only a file nobody loads still adds', async () => {
+        const files = { 'plugin.d.ts': plugin('.'), 'types/plugin.d.ts': 'export {};' };
+        expect(await changes(release(true, 'x: string', files), release(true, '', files)))
+          .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'Api.x' })]);
+      });
+    });
+
     it.each([
       ['a types reference', '/// <reference types="pkg/plugin" />'],
       ['a path reference without an extension', '/// <reference path="./plugin" />'],
@@ -761,6 +783,8 @@ describe('second review', () => {
     ['a narrower setter', 'let token: string | undefined;', '{ (): void; get token(): string | undefined; set token(v: string) }', 'lib.f.token = undefined;'],
     ['a receiver on one overload', 'function reset(): void; function reset(v: string): void;', '{ (): void; reset(this: { a: 1 }): void; reset(v: string): void }', 'const { reset } = lib.f; reset();'],
     ['a receiver and an overload', 'function reset(): void;', '{ (): void; reset(this: { a: 1 }): void; reset(v: string): void }', 'const { reset } = lib.f; reset();'],
+    ['a receiver and a wider parameter', 'function reset(v: string): void;', '{ (): void; reset(this: { a: 1 }, v: string | number): void }', "const { reset } = lib.f; reset('a');"],
+    ['a receiver on one generic overload', 'function parse<T extends string>(v: T): T; function parse<T extends number>(v: T): T;', '{ (): void; parse<T extends string>(this: { a: 1 }, v: T): T; parse<T extends number>(v: T): T }', "const { parse } = lib.f; parse('a');"],
     ['a receiver', 'function reset(): void;', '{ (): void; reset(this: { a: 1 }): void }', 'const { reset } = lib.f; reset();'],
   ])('reports a namespace member that gains %s in a callable constant', async (_, member, after, use) => {
     const result = await oneBreak(`export declare function f(): void; export declare namespace f { ${member} }`, `export declare const f: ${after};`, `${lib} ${use}`);
@@ -800,9 +824,38 @@ describe('second review', () => {
     expect((await changes(release(''), release('x: string'))).filter((c) => c.severity === 'major')).toEqual([]);
   });
 
-  it('proves a key dropped from a list of literals', async () => {
-    const release = (keys: string) => `export declare function g(o: { id: string; ${keys} }[]): void;`;
-    expect(await oneBreak(release('debug?: boolean'), release(''), `${lib} lib.g([{ id: 'a', debug: true }]);`))
+  it.each([
+    ['another overload', (keys: string) => `export declare function g(o: { id: string; ${keys} }): void; export declare function g(o: Record<string, unknown>): void;`, "lib.g({ id: 'a', debug: true });"],
+    ['another overload of a method', (keys: string) => `export declare class C { m(o: { id: string; ${keys} }): void; m(o: Record<string, unknown>): void; }`, "new lib.C().m({ id: 'a', debug: true });"],
+    ['another constructor', (keys: string) => `export declare class C { constructor(o: { id: string; ${keys} }); constructor(o: Record<string, unknown>); }`, "new lib.C({ id: 'a', debug: true });"],
+    ['another overload of an interface method', (keys: string) => `export interface I { m(o: { id: string; ${keys} }): void; m(o: Record<string, unknown>): void }`, "declare const i: lib.I; i.m({ id: 'a', debug: true });"],
+    ['another union member', (keys: string) => `export declare function g(o: { data: { id: string; ${keys} } } | { data: { id: number; debug?: boolean } }): void;`, "lib.g({ data: { id: 'a', debug: true } });"],
+  ])('asks for review when %s still takes a dropped key', async (_, release, use) => {
+    const result = await compatible(release('debug?: boolean'), release(''), `${lib} ${use}`);
+    expect(result.length).toBeGreaterThan(0);
+    for (const change of result) expect(change).toMatchObject({ severity: 'major', confidence: 'heuristic' });
+  });
+
+  it('accepts an overload with a receiver next to the same one without', async () => {
+    const release = (more: string) => `export declare const f: { (): void; reset(): void; ${more} };`;
+    expect(await compatible(release(''), release('reset(this: { a: 1 }): void'), `${lib} const { reset } = lib.f; reset();`))
+      .toEqual([expect.objectContaining({ kind: 'overload-added', severity: 'minor' })]);
+  });
+
+  it('accepts a wider parameter next to an overload with a receiver', async () => {
+    const release = (type: string) => `export declare const f: { (): void; reset(v: ${type}): void; reset(this: { a: 1 }, v: number): void };`;
+    expect(await compatible(release('string'), release('string | boolean'), `${lib} const { reset } = lib.f; reset('a');`))
+      .toEqual([expect.objectContaining({ severity: 'minor' })]);
+  });
+
+  it.each([
+    ['a list', (t: string) => `${t}[]`, '[X]'],
+    ['one of two lists', (t: string) => `${t}[] | { id: number; debug?: boolean }[]`, '[X]'],
+    ['a union member with its own key', (t: string) => `{ data: ${t} } | { rest: { debug?: boolean } }`, '{ data: X }'],
+    ['a tagged union member', (t: string) => `{ k: 'a'; data: ${t} } | { k: 'b'; data: { debug?: boolean } }`, "{ k: 'a', data: X }"],
+  ])('proves a key dropped from a literal in %s', async (_, type, argument) => {
+    const release = (keys: string) => `export declare function g(o: ${type(`{ id: string; ${keys} }`)}): void;`;
+    expect(await oneBreak(release('debug?: boolean'), release(''), `${lib} lib.g(${argument.replace('X', "{ id: 'a', debug: true }")});`))
       .toEqual([expect.objectContaining({ confidence: 'proven' })]);
   });
 
@@ -812,6 +865,7 @@ describe('second review', () => {
   });
 
   it.each([
+    ['a setter of a generic type', 'Accessor<boolean>', 'lib.f.debug = true;'],
     ['a wider setter', '{ (): void; get debug(): boolean; set debug(v: boolean | string) }', 'lib.f.debug = true;'],
     ['a setter', '{ (): void; get debug(): boolean; set debug(v: boolean) }', 'lib.f.debug = true;'],
     ['a mapped type that drops readonly', '(() => void) & Writable<{ readonly debug: boolean }>', 'lib.f.debug = true;'],
@@ -820,7 +874,7 @@ describe('second review', () => {
   ])('accepts %s in a callable constant', async (_, after, use) => {
     const before = 'export declare const f: { (): void; debug: boolean; reset(): void };';
     const type = after.includes('reset') ? after : `${after} & { reset(): void }`;
-    expect(await compatible(before, `type Writable<T> = { -readonly [K in keyof T]: T[K] }; export declare const f: ${type}; export {};`, `${lib} ${use}`)).toEqual([]);
+    expect(await compatible(before, `interface Accessor<T> { (): void; get debug(): T; set debug(v: T) } type Writable<T> = { -readonly [K in keyof T]: T[K] }; export declare const f: ${type}; export {};`, `${lib} ${use}`)).toEqual([]);
   });
 
   it('follows a callable constant property into a class', async () => {

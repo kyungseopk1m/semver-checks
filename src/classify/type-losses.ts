@@ -176,7 +176,9 @@ export function findTypeLoss(
         const lost = lostArgument(oldType, newType);
         if (lost) return { reason: `'${key}' no longer accepts ${lost}`, proven: true };
       }
-      const found = visit(oldType, newType, supplied, key, depth + 1);
+      // Inside a key that several union members share, another one can allow what this one lost.
+      const shared = supplied && siblings.filter((s) => covers(s, prop.name) && !apart(b, s)).length > 1;
+      const found = visit(oldType, newType, shared ? 'value' : supplied, key, depth + 1);
       if (found) return found;
     }
 
