@@ -24,13 +24,15 @@ Read `severity` alongside `kind`. For example, `generic-constraint-changed` can 
 | `enum-member-value-changed` | An enum member's value changed |
 | `class-heritage-changed` | A class gained, lost or changed its base or type arguments |
 | `class-became-nominal` | A class gained its first non-public instance member |
+| `class-became-abstract` | A class can no longer be constructed because it became abstract |
+| `class-abstract-member-added` | Subclasses must implement an abstract member they did not have to before |
 | `class-constructor-changed` | A class constructor's signature changed |
 | `class-constructor-visibility-narrowed` | A class constructor's visibility was narrowed (e.g. `public` → `private`) |
 | `class-method-removed` | A public class method was removed |
 | `class-method-signature-changed` | A public class method's signature changed |
 | `class-method-became-static` | A class method changed from instance to static |
 | `class-method-became-instance` | A class method changed from static to instance |
-| `class-property-removed` | A public class property was removed |
+| `class-property-removed` | A public class property was removed, or a protected member is gone for subclasses (review-only) |
 | `class-property-type-changed` | A public class property's type changed |
 | `class-property-became-static` | A class property changed from instance to static |
 | `class-property-became-instance` | A class property changed from static to instance |
@@ -102,6 +104,7 @@ Reordering overloads can change the result of the same call. For callable interf
 - Under strict null checking, adding top-level `null` to a read or removing it from a mutable write can break consumers even when a callback contains `any`.
 - Removing an optional key from a typed object constant can break direct access. Adding an explicit `this` parameter can prevent a method call on that object. The receiver check covers one nested level and skips overloads and open index signatures.
 - Switching between an optional method and an optional function property includes `undefined` on both members. The checker compares return types separately.
+- Inside an inline object type, the checker looks past assignability for a removed optional key, a method that accepts fewer argument types and a key that became readonly. The first two are proven. It follows promises, arrays and single-signature functions up to six levels. A named type reports its own changes under its own name.
 - A callback that receives fewer required arguments can break an existing handler. This check ignores `this` and skips generic and rest signatures.
 
 ### Index reads and exhaustive mappings
@@ -116,6 +119,16 @@ For automatic comparisons of two releases of the same npm package, the checker r
 
 Explicit declaration paths take priority. For runtime targets the resolver prefers `import` over `require`. Re-exporting a class with `export type` removes its constructor from the value exports.
 
+A published package is read from the declarations it ships, even when the tarball also contains source. A working tree is still read from its source.
+
+### Names, namespaces and duplicates
+
+- A name exported as both a type and a value appears as `Foo` for the type and `typeof Foo` for the value.
+- `export * as ns from "./file"` lists the exports of that file under `ns`. A namespace import of another package stays empty.
+- Properties written inline on a callable constant appear as `fn.property`.
+- Declaration files that augment the package with `declare module`, such as `react/canary`, are left out of the types they extend.
+- A change to one declaration is reported once, under the first path that reaches it. Added and removed names are still listed for every entry point.
+
 ### Unresolved re-exports
 
 A missing export from an unresolved dependency gets a heuristic MAJOR. A named re-export covers only the listed names. A star re-export covers names from that dependency. Local exports and removals from resolved modules keep their usual classification.
@@ -125,6 +138,8 @@ A missing export from an unresolved dependency gets a heuristic MAJOR. A named r
 Changes to numeric literals in a complete readonly record of `major`, `minor` and `patch` get a heuristic MAJOR. Consumers can depend on an exact literal.
 
 ### Class inheritance
+
+A class that became abstract, or gained an abstract member, is proven when consumers could construct or extend the old class. A removed protected member needs review because many packages do not count it as public API.
 
 Changing `extends` needs review. If the snapshots show a lost public instance member, the change fails `--strict`. For example, dropping `extends Date` removes `getTime()` unless the derived class still provides it.
 

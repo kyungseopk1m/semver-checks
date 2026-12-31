@@ -55,10 +55,10 @@ const report = diff(before, after);
 console.log(report.summary.majorProven);
 ```
 
-`extract` opens a local TypeScript project. The optional `entry` accepts the same paths as `compare`. A package can have subpaths without a root (`.`). Save the whole `ApiSnapshot` if you plan to compare it later. Version 0.18.0 can include `reexports` metadata used to distinguish unresolved dependencies from removed names.
+`extract` opens a local TypeScript project. The optional `entry` accepts the same paths as `compare`. A package can have subpaths without a root (`.`). Save the whole `ApiSnapshot` if you plan to compare it later. It can include `reexports` metadata used to distinguish unresolved dependencies from removed names. A name exported as both a type and a value has two keys, `Foo` and `typeof Foo`.
 
 `diff` is synchronous. It compares the supplied snapshots without resolving sources, checking whether they contain a usable API, or inspecting the published package layout. Regenerate both snapshots with the same analyzer version for reproducible results.
 
-## Upgrading to 0.18.0
+## Upgrading to 0.19.0
 
-If you switch exhaustively on `ChangeKind` or map every kind to a label, add `class-heritage-changed` and `class-became-nominal`. Check the [rule table](change-rules.md) for the meaning of each kind. The same kind can carry different severities, so use the reported `severity` and `confidence` for policy decisions.
+If you switch exhaustively on `ChangeKind` or map every kind to a label, add `class-became-abstract` and `class-abstract-member-added`. Check the [rule table](change-rules.md) for the meaning of each kind. The same kind can carry different severities, so use the reported `severity` and `confidence` for policy decisions.

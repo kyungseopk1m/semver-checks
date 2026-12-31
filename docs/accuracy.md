@@ -8,12 +8,12 @@ A `proven` finding establishes a specific change in the analyzed declarations. I
 
 ## Fourth evaluation
 
-We tested 60 release pairs from 20 packages outside the regression suites. We fixed the programs, compiler results and target APIs before running the analyzer. All 60 comparisons completed. The 0.18.0 retest reproduced the [first run's decisions](../scripts/gate/fourth/baseline.json).
+We tested 60 release pairs from 20 packages outside the regression suites. We fixed the programs, compiler results and target APIs before running the analyzer. All 60 comparisons completed. Version 0.19.0 keeps every strict decision of the [first run](../scripts/gate/fourth/baseline.json) and adds one review alert. In yup 1.4.0 → 1.5.0 it now reads the interface half of `ObjectSchema`, whose method types changed.
 
 | Gate | Detected breaks | Misses | Alerts on passing pairs | Correct passes | Accuracy | Precision | Recall |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Strict | 12 | 1 | 14 | 33 | 75.0% | 46.2% | 92.3% |
-| Strict review | 13 | 0 | 22 | 25 | 63.3% | 37.1% | 100% |
+| Strict review | 13 | 0 | 23 | 24 | 61.7% | 36.1% | 100% |
 
 **The missed break.** In tinypool 2.1.2 → 2.2.0, `Options.filename` gained `URL`. A nullish fallback still allows a URL through, so this function stops compiling. The change appeared as a review-only MAJOR.
 
@@ -25,7 +25,7 @@ export const file = (options: Options): string => options.filename ?? "";
 
 **What each alert covered.** The table counts a release as flagged if any API triggers the gate. We also selected one failing API per broken pair and checked both its path and change kind. Strict matched 8 of 13 targets. Including review findings raised that to 12. For example, in Immutable 5.2.0 → 5.2.1, strict failed on the standalone functions `setIn` and `removeIn`. The [consumer](../scripts/gate/fourth/consumers/immutable-path.ts) called `Map.setIn`.
 
-**Separate follow-up.** We wrote a new program for each of the 22 alerts on passing pairs. These programs are outside the published suite and the benchmark commands cannot reproduce this follow-up. The new programs reproduced failures on 13 of the 14 strict alerts and two of the eight remaining review alerts. Some programs implemented public interfaces or read values the original examples never used. The table retains the original labels. Selecting examples after seeing alerts would bias the estimate.
+**Separate follow-up.** For 0.18.0 we wrote a new program for each of the 22 alerts on passing pairs. These programs are outside the published suite and the benchmark commands cannot reproduce this follow-up. The new programs reproduced failures on 13 of the 14 strict alerts and two of the eight remaining review alerts. Some programs implemented public interfaces or read values the original examples never used. The table retains the original labels. Selecting examples after seeing alerts would bias the estimate.
 
 The sample favors recent minor releases and APIs whose declarations changed. We compiled 35 programs in 139 version and program combinations. Library diagnostics in tinypool and socket.io can affect inference. We counted only errors in the consumer programs. [Selection and reproduction](../scripts/gate/README.md#fourth-evaluation)
 
@@ -38,12 +38,12 @@ The first three suites cover 231 distinct release pairs. They informed developme
 | First | 111 | 43 | 43 | 0 | 43 | 11 |
 | Second | 60 | 8 | 8 | 16 | 8 | 17 |
 | Second, expanded | 60 | 23 | 23 | 1 | 23 | 2 |
-| Third | 60 | 12 | 12 | 10 | 12 | 20 |
-| Third, expanded | 60 | 22 | 22 | 0 | 22 | 10 |
+| Third | 60 | 12 | 12 | 10 | 12 | 22 |
+| Third, expanded | 60 | 22 | 22 | 0 | 22 | 12 |
 
 Expanded rows reuse the same CLI output. The second suite adds 17 programs and the third adds 20. For example, the original unplugin program still compiled after 3.6.0. The [additional loader example](../scripts/gate/third/consumers/unplugin-source.ts) reads a parameter as a string. Its type changed to `string | Buffer`, so the same alert counts as a false alarm in the original set and a detection in the expanded set.
 
-The [first run of the third suite](../scripts/gate/third/baseline.json) returned 57 decisions. Version 0.18.0 returned all 60. The [benchmark guide](../scripts/gate/README.md) explains how to check coverage and reproduce the scores.
+The [first run of the third suite](../scripts/gate/third/baseline.json) returned 57 decisions. Since 0.18.0 all 60 return one. Version 0.19.0 added review alerts to fp-ts 2.14.0 → 2.15.0 and 2.15.0 → 2.16.0. The package exports each module as a namespace, which earlier versions read as empty. The [benchmark guide](../scripts/gate/README.md) explains how to check coverage and reproduce the scores.
 
 ## Known limitations
 
@@ -51,9 +51,9 @@ The [first run of the third suite](../scripts/gate/third/baseline.json) returned
 | --- | --- |
 | Runtime behavior | The analyzer reads TypeScript types. It cannot detect a change in side effects or returned values when the declarations stay the same. |
 | Missing dependencies | Unresolved imports can hide changes. A dependency resolved on just one side can produce a review warning. Check both installations and stderr. |
-| Entry points | The analyzer selects one declaration per entry. A package can expose different ESM, CommonJS or compiler-specific types. Shared symbols may appear under multiple subpaths. |
-| Complex types | Equivalent type rewrites can trigger review. Changes hidden behind private aliases, deeply recursive types or truncated type guards can go undetected. |
-| Classes and overloads | Changes to protected members, abstract declarations, source method overload order or constructors inherited through generic and mixin bases can be missed. |
+| Entry points | The analyzer selects one declaration per entry. A package can expose different ESM, CommonJS or compiler-specific types. A package that ships separate `.d.ts` and `.d.mts` files reports a change once for each. |
+| Complex types | Equivalent type rewrites can trigger review. Changes to a private type that an export mentions by name, to `export import` aliases, deeply recursive types or truncated type guards can go undetected. |
+| Classes and overloads | Changes to protected member types, source method overload order or constructors inherited through generic and mixin bases can be missed. |
 | Inference | The analyzer tests a limited set of calls and type arguments. Different arguments or compiler settings can lead to different results. |
 | Version literals | A numeric update to a complete readonly version record stays review-only. Consumers that pin a literal such as `const minor: 3 = version.minor` can still break. |
 
