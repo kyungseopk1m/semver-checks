@@ -100,6 +100,9 @@ export interface ApiInterfaceSymbol {
   // Optional for backward compatibility with snapshots produced before 0.6.1;
   // absent is "unknown", not "no bases", and the diff skips the comparison.
   heritage?: string[];
+  // Names the bases contribute, whether or not the package exports them. Absent for
+  // older snapshots, without a base and when a base did not resolve.
+  inheritedMembers?: string[];
   // True when nothing exported under this name is a value: no class, function,
   // variable, enum or instantiated namespace merged with it. Absent is "a value
   // shares the name, or unknown" (snapshots before 0.16.0). See `typeOnly` on
@@ -176,7 +179,12 @@ export interface ApiClassSymbol {
   // constructor WAS determined, so an old snapshot compares exactly as it did
   // before this field existed rather than being newly treated as unknown.
   constructorUnknown?: boolean;
-  methods: Array<{ name: string; signatures: ApiFunctionSignature[]; isStatic: boolean }>;
+  // `isOptional` is absent for a required method and for snapshots before 0.19.0.
+  methods: Array<{ name: string; signatures: ApiFunctionSignature[]; isStatic: boolean; isOptional?: boolean }>;
+  // Contributed by an interface merged into the class.
+  callSignatures?: ApiFunctionSignature[];
+  constructSignatures?: ApiFunctionSignature[];
+  indexSignatures?: ApiIndexSignature[];
   // `writeType` is the write (setter) type of a get/set accessor pair when it
   // differs from the read (getter) type — a `set`-only narrowing is breaking on
   // the write side even though the read type is unchanged. Absent for plain
@@ -222,7 +230,7 @@ export interface ApiClassSymbol {
   // Names a subclass has to implement, inherited ones included. Like the list
   // below, absent for older snapshots and when a base did not resolve.
   abstractMembers?: string[];
-  // Names visible to subclasses only, inherited ones included.
+  // Names visible to subclasses only, inherited and static ones included.
   protectedMembers?: string[];
 }
 
@@ -232,6 +240,8 @@ export interface ApiVariableSymbol {
   kind: 'variable';
   name: string;
   type: SerializedType;
+  // A readonly property of a callable constant.
+  isReadonly?: true;
   // See `valueExport` on ApiClassSymbol.
   valueExport?: true;
 }
@@ -240,6 +250,9 @@ export interface ApiNamespaceSymbol {
   kind: 'namespace';
   name: string;
   symbols: Record<string, ApiSymbol>;
+  // The namespace contains itself and was not followed again. Its members are listed
+  // where the loop was entered, so an empty map here is not an empty namespace.
+  truncated?: true;
 }
 
 export type ApiSymbol =

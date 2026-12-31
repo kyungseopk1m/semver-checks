@@ -208,8 +208,15 @@ export function resolveEntries(
       project.getSourceFile(path.join(projectPath, 'index.ts')),
   );
   const resolvers = published ? [resolveRawDecl, resolveMappedSource] : [resolveMappedSource, resolveRawDecl];
-  const resolveDeclared = (candidates: string[]): SourceFile | undefined =>
-    resolvers[0](project, projectPath, candidates, published) ?? resolvers[1](project, projectPath, candidates, published);
+  const resolveDeclared = (...lists: string[][]): SourceFile | undefined => {
+    for (const resolve of resolvers) {
+      for (const candidates of lists) {
+        const file = resolve(project, projectPath, candidates, published);
+        if (file) return file;
+      }
+    }
+    return undefined;
+  };
   // True when `exports` is a subpath map that deliberately omits a `.` root entry.
   // Such a package has no public root surface, so the conventional-root fallback
   // below must NOT fabricate one from a stray root index.d.ts.
@@ -234,9 +241,9 @@ export function resolveEntries(
           skipped.push(subpath);
           continue;
         }
-        // Declared paths are exhausted before a substituted one is considered, so a
-        // subpath that says where its types are is resolved exactly as it was.
-        const file = resolveDeclared(declared) ?? resolveDeclared(substituted);
+        // Declared paths come first. When none was published the compiler moves on to
+        // the next condition, so a substituted declaration still beats shipped source.
+        const file = resolveDeclared(declared, substituted);
         if (file) result[subpath] = file;
         else skipped.push(subpath);
       }

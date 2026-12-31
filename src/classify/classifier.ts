@@ -181,7 +181,8 @@ function dropReported(before: ApiSymbol, after: ApiSymbol, symbolPath: string, c
 
 // A name exported as both a type and a value is listed as `Foo` and `typeof Foo`. When
 // the other side has one of the two, compare it with its own half. A class or an enum
-// is both at once, so there the value half has nothing of its own to compare with.
+// is both at once, so there the value half has nothing of its own to compare with. The
+// values of a merged namespace are listed as `Foo.x`, so they are gathered back into one.
 function alignTypeAndValue(
   before: Record<string, ApiSymbol>,
   after: Record<string, ApiSymbol>,
@@ -192,6 +193,12 @@ function alignTypeAndValue(
       const name = key.slice('typeof '.length);
       const kind = other[name]?.kind;
       if (kind === 'class' || kind === 'enum') delete split[key];
+      const values = Object.keys(other).filter((k) => k.startsWith(`${name}.`) && VALUE_KINDS.has(other[k].kind));
+      if (kind !== 'class' && kind !== 'enum' && values.length > 0) {
+        other[key] = { kind: 'namespace', name, symbols: Object.fromEntries(values.map((k) => [k.slice(name.length + 1), other[k]])) };
+        for (const k of values) delete other[k];
+        continue;
+      }
       if (kind !== 'variable' && kind !== 'function') continue;
       other[key] = other[name];
       delete other[name];
@@ -213,10 +220,10 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
   reportedFor = new WeakMap();
   for (const subpath of Object.keys(oldEntries)) {
     if (!newEntries[subpath]) continue;
-    for (const name of new Set([...Object.keys(oldEntries[subpath]), ...Object.keys(newEntries[subpath])])) {
-      const before = oldEntries[subpath][name];
-      if (!directPairs.has(before)) directPairs.set(before, new Set());
-      directPairs.get(before)!.add(newEntries[subpath][name]);
+    const [before, after] = alignTypeAndValue(oldEntries[subpath], newEntries[subpath]);
+    for (const name of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      if (!directPairs.has(before[name])) directPairs.set(before[name], new Set());
+      directPairs.get(before[name])!.add(after[name]);
     }
   }
 
@@ -286,30 +293,23 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
   return changes;
 }
 
-function withoutDirectPairs(
-  before: Record<string, ApiSymbol>,
-  after: Record<string, ApiSymbol>,
-): [Record<string, ApiSymbol>, Record<string, ApiSymbol>] {
-  const repeated = (name: string): boolean => !!directPairs.get(before[name])?.has(after[name]);
-  const keep = (symbols: Record<string, ApiSymbol>) =>
-    Object.fromEntries(Object.entries(symbols).filter(([name]) => !repeated(name)));
-  return [keep(before), keep(after)];
-}
-
 // Compares two maps of exported symbols. `prefix` namespaces the symbol paths so
-// the same logic can be reused for namespace bodies (prefix `Foo.`) recursively.
+// the same logic can be reused for namespace bodies (prefix `Foo.`) recursively, where
+// `nested` leaves out what an entry point reports under a name of its own.
 function classifySymbolMap(
   before: Record<string, ApiSymbol>,
   after: Record<string, ApiSymbol>,
   prefix: string,
   unresolvedOrigin?: (name: string) => string | undefined,
+  nested = false,
 ): ApiChange[] {
   const changes: ApiChange[] = [];
   const [oldSymbols, newSymbols] = alignTypeAndValue(before, after);
+  const repeated = (name: string): boolean => nested && !!directPairs.get(oldSymbols[name])?.has(newSymbols[name]);
 
   // Removed exports
   for (const name of Object.keys(oldSymbols)) {
-    if (!newSymbols[name]) {
+    if (!newSymbols[name] && !repeated(name)) {
       const dependency = unresolvedOrigin?.(name);
       changes.push({
         kind: 'export-removed',
@@ -326,7 +326,7 @@ function classifySymbolMap(
 
   // Added exports
   for (const name of Object.keys(newSymbols)) {
-    if (!oldSymbols[name]) {
+    if (!oldSymbols[name] && !repeated(name)) {
       changes.push({
         kind: 'export-added',
         severity: 'minor',
@@ -341,7 +341,7 @@ function classifySymbolMap(
   for (const name of Object.keys(oldSymbols)) {
     const oldSym = oldSymbols[name];
     const newSym = newSymbols[name];
-    if (!newSym) continue;
+    if (!newSym || repeated(name)) continue;
 
     changes.push(
       ...dropReported(oldSym, newSym, prefix + name, classifySymbolChanges(prefix + name, oldSym, newSym, {
@@ -567,11 +567,11 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       return classifyTypeAliasChanges(name, oldSym as ApiTypeAliasSymbol, newSym as ApiTypeAliasSymbol);
     case 'variable':
       return classifyVariableChanges(name, oldSym as ApiVariableSymbol, newSym as ApiVariableSymbol);
-    case 'namespace':
-      return classifySymbolMap(
-        ...withoutDirectPairs((oldSym as ApiNamespaceSymbol).symbols, (newSym as ApiNamespaceSymbol).symbols),
-        `${name}.`,
-      );
+    case 'namespace': {
+      const next = newSym as ApiNamespaceSymbol;
+      if (oldSym.truncated || next.truncated) return [];
+      return classifySymbolMap(oldSym.symbols, next.symbols, `${name}.`, undefined, true);
+    }
     default:
       return [];
   }
@@ -1123,6 +1123,91 @@ function renameForSignature(
   return combineRenames(containerRename, null, new Set(sig.typeParameters.map((tp) => tp.name)));
 }
 
+type SignatureLists = Pick<ApiInterfaceSymbol, 'callSignatures' | 'constructSignatures' | 'indexSignatures' | 'typeParameters'>;
+
+function classifySignatureLists(
+  name: string, oldIf: SignatureLists, newIf: SignatureLists, containerRename: Map<string, string> | null,
+): ApiChange[] {
+  const changes: ApiChange[] = [];
+  // Call / construct / index signatures. These are part of the interface's
+  // public shape but live outside properties/methods, so a removed or changed
+  // signature would otherwise be a silent patch. Compared as canonical-text
+  // multisets: a difference is conservatively major, an identical set a no-op.
+  const oldCalls = sortedKeys(oldIf.callSignatures, (s) => signatureKey(s));
+  const newCalls = sortedKeys(newIf.callSignatures, (s) => signatureKey(s, renameForSignature(containerRename, s)));
+  const newResults = newIf.callSignatures?.[0]?.callResults;
+  const lostCall = Object.entries(oldIf.callSignatures?.[0]?.callResults ?? {}).find(([key, before]) => {
+    const after = newResults?.[key];
+    return after && compareTypeText(before, after)?.newToOld === false;
+  });
+  if (lostCall || oldCalls.join('\n') !== newCalls.join('\n')) {
+    changes.push({
+      kind: 'interface-call-signature-changed',
+      severity: 'major',
+      symbolPath: name,
+      message: lostCall
+        ? `Call result of '${name}' changed for ${lostCall[0]} from ${lostCall[1]} to ${newResults?.[lostCall[0]]}`
+        : `Call signatures of interface '${name}' changed`,
+      oldValue: oldCalls.join(' | ') || '(none)',
+      newValue: newCalls.join(' | ') || '(none)',
+      // Text alone also moves on harmless renames and trailing optional arguments.
+      confidence: lostCall ? 'proven' : 'heuristic',
+    });
+  }
+
+  const oldCtors = sortedKeys(oldIf.constructSignatures, (s) => signatureKey(s));
+  const newCtors = sortedKeys(newIf.constructSignatures, (s) => signatureKey(s, renameForSignature(containerRename, s)));
+  if (oldCtors.join('\n') !== newCtors.join('\n')) {
+    changes.push({
+      kind: 'interface-construct-signature-changed',
+      severity: 'major',
+      symbolPath: name,
+      message: `Construct signatures of interface '${name}' changed`,
+      oldValue: oldCtors.join(' | ') || '(none)',
+      newValue: newCtors.join(' | ') || '(none)',
+      confidence: 'heuristic',
+    });
+  }
+
+  const oldIndex = sortedKeys(oldIf.indexSignatures, (ix) => indexSignatureKey(ix));
+  const newIndex = sortedKeys(newIf.indexSignatures, (ix) => indexSignatureKey(ix, containerRename));
+  if (oldIndex.join('\n') !== newIndex.join('\n')) {
+    // A read through an unchanged key must still fit the old value type.
+    // An unmatched or ambiguous key does not establish that direction.
+    const lostRead = oldIf.indexSignatures?.some(previous => {
+      const sameKey = (ix: ApiIndexSignature) => ix.keyType === previous.keyType;
+      const matches = newIf.indexSignatures?.filter(sameKey);
+      if (matches?.length !== 1 || oldIf.indexSignatures?.filter(sameKey).length !== 1) return false;
+      const next = renameTypeText(matches[0].valueType.text, containerRename);
+      return compareTypeText(previous.valueType.text, next, { typeParameters: oldIf.typeParameters })?.newToOld === false;
+    });
+    changes.push({
+      kind: 'index-signature-changed',
+      severity: 'major',
+      symbolPath: name,
+      message: `Index signatures of interface '${name}' changed`,
+      oldValue: oldIndex.join(' | ') || '(none)',
+      newValue: newIndex.join(' | ') || '(none)',
+      confidence: lostRead ? 'proven' : 'heuristic',
+    });
+  }
+  return changes;
+}
+
+// A member that left its interface for a base the package does not export under a
+// name of its own, or came from one. Consumers still see it, but its type there is
+// not in the snapshot, so the finding asks for review.
+function gradeMovedMembers(
+  name: string, changes: ApiChange[], oldIf: ApiInterfaceSymbol, newIf: ApiInterfaceSymbol,
+): ApiChange[] {
+  return changes.map((change) => {
+    const side = /^(?:property|interface-method)-removed$/.test(change.kind) ? newIf
+      : /^required-(?:property|interface-method)-added$/.test(change.kind) ? oldIf : undefined;
+    if (!side?.inheritedMembers?.includes(change.symbolPath.slice(name.length + 1))) return change;
+    return { ...change, message: `${change.message} (${side === newIf ? 'now' : 'previously'} inherited from a base)`, confidence: 'heuristic' };
+  });
+}
+
 function classifyInterfaceChanges(
   name: string,
   oldIf: ApiInterfaceSymbol,
@@ -1444,68 +1529,7 @@ function classifyInterfaceChanges(
     }
   }
 
-  // Call / construct / index signatures. These are part of the interface's
-  // public shape but live outside properties/methods, so a removed or changed
-  // signature would otherwise be a silent patch. Compared as canonical-text
-  // multisets: a difference is conservatively major, an identical set a no-op.
-  const oldCalls = sortedKeys(oldIf.callSignatures, (s) => signatureKey(s));
-  const newCalls = sortedKeys(newIf.callSignatures, (s) => signatureKey(s, renameForSignature(containerRename, s)));
-  const newResults = newIf.callSignatures?.[0]?.callResults;
-  const lostCall = Object.entries(oldIf.callSignatures?.[0]?.callResults ?? {}).find(([key, before]) => {
-    const after = newResults?.[key];
-    return after && compareTypeText(before, after)?.newToOld === false;
-  });
-  if (lostCall || oldCalls.join('\n') !== newCalls.join('\n')) {
-    changes.push({
-      kind: 'interface-call-signature-changed',
-      severity: 'major',
-      symbolPath: name,
-      message: lostCall
-        ? `Call result of '${name}' changed for ${lostCall[0]} from ${lostCall[1]} to ${newResults?.[lostCall[0]]}`
-        : `Call signatures of interface '${name}' changed`,
-      oldValue: oldCalls.join(' | ') || '(none)',
-      newValue: newCalls.join(' | ') || '(none)',
-      // Text alone also moves on harmless renames and trailing optional arguments.
-      confidence: lostCall ? 'proven' : 'heuristic',
-    });
-  }
-
-  const oldCtors = sortedKeys(oldIf.constructSignatures, (s) => signatureKey(s));
-  const newCtors = sortedKeys(newIf.constructSignatures, (s) => signatureKey(s, renameForSignature(containerRename, s)));
-  if (oldCtors.join('\n') !== newCtors.join('\n')) {
-    changes.push({
-      kind: 'interface-construct-signature-changed',
-      severity: 'major',
-      symbolPath: name,
-      message: `Construct signatures of interface '${name}' changed`,
-      oldValue: oldCtors.join(' | ') || '(none)',
-      newValue: newCtors.join(' | ') || '(none)',
-      confidence: 'heuristic',
-    });
-  }
-
-  const oldIndex = sortedKeys(oldIf.indexSignatures, (ix) => indexSignatureKey(ix));
-  const newIndex = sortedKeys(newIf.indexSignatures, (ix) => indexSignatureKey(ix, containerRename));
-  if (oldIndex.join('\n') !== newIndex.join('\n')) {
-    // A read through an unchanged key must still fit the old value type.
-    // An unmatched or ambiguous key does not establish that direction.
-    const lostRead = oldIf.indexSignatures?.some(previous => {
-      const sameKey = (ix: ApiIndexSignature) => ix.keyType === previous.keyType;
-      const matches = newIf.indexSignatures?.filter(sameKey);
-      if (matches?.length !== 1 || oldIf.indexSignatures?.filter(sameKey).length !== 1) return false;
-      const next = renameTypeText(matches[0].valueType.text, containerRename);
-      return compareTypeText(previous.valueType.text, next, { typeParameters: oldIf.typeParameters })?.newToOld === false;
-    });
-    changes.push({
-      kind: 'index-signature-changed',
-      severity: 'major',
-      symbolPath: name,
-      message: `Index signatures of interface '${name}' changed`,
-      oldValue: oldIndex.join(' | ') || '(none)',
-      newValue: newIndex.join(' | ') || '(none)',
-      confidence: lostRead ? 'proven' : 'heuristic',
-    });
-  }
+  changes.push(...classifySignatureLists(name, oldIf, newIf, containerRename));
 
   // Heritage (`extends Base, Other`). Inherited members are NOT flattened into
   // `properties`/`methods`, so dropping or swapping a base changes the interface's
@@ -1544,6 +1568,9 @@ function classifyInterfaceChanges(
     const baseDropped = oldIf.heritage.some((h) => {
       if (newBases.has(h)) return false;
       if (newBaseNames.has(heritageBaseName(h))) return true;
+      if (!bases?.old(heritageBaseName(h)) && oldIf.inheritedMembers && (newIf.inheritedMembers || !newIf.heritage?.length)) {
+        return oldIf.inheritedMembers.some((m) => !stillProvided(m) && !newIf.inheritedMembers?.includes(m));
+      }
       return droppedBaseLosesMembers(h, bases?.old, stillProvided);
     });
     if (oldKey !== newKey) {
@@ -1580,7 +1607,7 @@ function classifyInterfaceChanges(
   // Generic param changes
   changes.push(...classifyTypeParamChanges(name, oldIf.typeParameters, newIf.typeParameters, 'type'));
 
-  return changes;
+  return gradeMovedMembers(name, changes, oldIf, newIf);
 }
 
 type ApiClassMethod = ApiClassSymbol['methods'][number];
@@ -1635,6 +1662,16 @@ function classifySingleClassMethodChange(
       message: `Overload was added to class method '${oldMethod.name}' in '${className}'`,
       oldValue: String(oldMethod.signatures.length),
       newValue: String(newMethod.signatures.length),
+    });
+  }
+  if (!oldMethod.isOptional !== !newMethod.isOptional) {
+    // Graded like the same change to a class property.
+    changes.push({
+      kind: newMethod.isOptional ? 'class-property-became-optional' : 'class-property-became-required',
+      severity: newMethod.isOptional ? 'minor' : 'major',
+      symbolPath,
+      message: `Method '${oldMethod.name}' became ${newMethod.isOptional ? 'optional' : 'required'} in class '${className}'`,
+      confidence: 'heuristic',
     });
   }
   // isStatic checks only fire in the 1:1 name-only shortcut path (classifyClassMethodGroupChanges).
@@ -2078,6 +2115,7 @@ function classifyClassChanges(
   // references the parameter.
   const classTPs = { old: oldCls.typeParameters, new: newCls.typeParameters };
   const containerRename = buildTypeParamRenameMap(oldCls.typeParameters, newCls.typeParameters);
+  changes.push(...classifySignatureLists(name, oldCls, newCls, containerRename));
   const heritageChange = classHeritageChange(name, oldCls, newCls, containerRename);
   if (heritageChange) changes.push(heritageChange);
   const blindToABase =
@@ -2308,6 +2346,13 @@ function classifyVariableChanges(name: string, oldVar: ApiVariableSymbol, newVar
     kind: 'variable-type-changed', severity: 'major', confidence: 'proven', symbolPath: name,
     message: losses.join(', '),
     oldValue: oldVar.type.text, newValue: newVar.type.text,
+  }];
+  if (!oldVar.isReadonly && newVar.isReadonly) return [{
+    kind: 'variable-type-changed', severity: 'major', symbolPath: name,
+    message: `'${name}' became readonly`,
+    oldValue: oldVar.type.text, newValue: `readonly ${newVar.type.text}`,
+    ...gradedConfidence(oldVar.type.text === newVar.type.text
+      ? 'heuristic' : typeChangeConfidence(compareTypeText(oldVar.type.text, newVar.type.text), 'invariant')),
   }];
   if (oldVar.type.text === newVar.type.text) {
     return [];

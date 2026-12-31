@@ -171,12 +171,113 @@ const breaks: Break[] = [
     consumer: `${lib} const v: lib.F = 'b';`,
     expected: { kind: 'type-alias-changed', symbolPath: 'F' },
   },
+  {
+    name: 'a property of a callable constant typed by a private name',
+    before: 'type F = { (): void; version: string }; export declare const f: F; export {};',
+    after: 'type F = { (): void }; export declare const f: F; export {};',
+    consumer: `${lib} lib.f.version;`,
+    expected: { kind: 'export-removed', symbolPath: 'f.version' },
+  },
+  {
+    name: 'a key dropped from one member of a discriminated union',
+    before: "export declare function f(o: { kind: 'a'; x?: string } | { kind: 'b'; x?: string }): void;",
+    after: "export declare function f(o: { kind: 'a' } | { kind: 'b'; x?: string }): void;",
+    consumer: `${lib} lib.f({ kind: 'a', x: '' });`,
+    expected: { kind: 'param-type-changed', symbolPath: 'f.o' },
+  },
+  {
+    name: 'a named key next to a numeric index signature',
+    before: 'export declare function f(o: { [n: number]: string; a?: string }): void;',
+    after: 'export declare function f(o: { [n: number]: string }): void;',
+    consumer: `${lib} lib.f({ a: '' });`,
+    expected: { kind: 'param-type-changed', symbolPath: 'f.o' },
+  },
+  {
+    name: 'an optional key a method used to take',
+    before: 'export declare const c: { send(o: { a?: string; b: number }): void };',
+    after: 'export declare const c: { send(o: { b: number }): void };',
+    consumer: `${lib} lib.c.send({ a: '', b: 0 });`,
+    expected: { kind: 'variable-type-changed', symbolPath: 'c' },
+  },
+  {
+    name: 'an optional argument a returned method used to take',
+    before: 'export declare function f(): { send(x?: string): void };',
+    after: 'export declare function f(): { send(): void };',
+    consumer: `${lib} lib.f().send('');`,
+    expected: { kind: 'return-type-changed', symbolPath: 'f' },
+  },
+  {
+    name: 'rest arguments narrowed to one',
+    before: 'export declare function f(): { send(...x: string[]): void };',
+    after: 'export declare function f(): { send(x: string): void };',
+    consumer: `${lib} lib.f().send('', '');`,
+    expected: { kind: 'return-type-changed', symbolPath: 'f' },
+  },
+  {
+    name: 'an argument a rest parameter no longer takes',
+    before: 'export declare function f(): { send(x: string): void };',
+    after: 'export declare function f(): { send(...x: number[]): void };',
+    consumer: `${lib} lib.f().send('');`,
+    expected: { kind: 'return-type-changed', symbolPath: 'f' },
+  },
+  {
+    name: 'an `export =` class that became abstract',
+    before: 'declare class C { x: string } declare namespace C { const v: string } export = C;',
+    after: 'declare abstract class C { x: string } declare namespace C { const v: string } export = C;',
+    consumer: "import C from './pkg/index.js'; new C();",
+    expected: { kind: 'class-became-abstract', symbolPath: 'default' },
+  },
+];
+
+const needReview: Break[] = [
+  {
+    name: 'a callable constant whose property became readonly',
+    before: 'export declare const f: { (): void; version: string };',
+    after: 'export declare const f: { (): void; readonly version: string };',
+    consumer: `${lib} lib.f.version = '';`,
+    expected: { kind: 'variable-type-changed', symbolPath: 'f.version' },
+  },
+  {
+    name: 'a lost protected static member',
+    before: 'export declare class C { protected static p: string }',
+    after: 'export declare class C {}',
+    consumer: `${lib} class D extends lib.C { f() { return D.p; } }`,
+    expected: { kind: 'class-property-removed', symbolPath: 'C.p' },
+  },
+  {
+    name: 'a call signature an interface merged into a class',
+    before: 'export interface C { (): string } export declare class C {}',
+    after: 'export interface C {} export declare class C {}',
+    consumer: `${lib} new lib.C()();`,
+    expected: { kind: 'interface-call-signature-changed', symbolPath: 'C' },
+  },
+  {
+    name: 'an optional method of a merged class that became required',
+    before: 'export interface C { foo?(): void } export declare class C {}',
+    after: 'export interface C { foo(): void } export declare class C {}',
+    consumer: `${lib} const c: lib.C = {};`,
+    expected: { kind: 'class-property-became-required', symbolPath: 'C.foo' },
+  },
+  {
+    name: 'a constant that became a namespace without one of its members',
+    before: 'export interface F { x: string } export declare const F: { readonly a: string; readonly b: string };',
+    after: 'export interface F { x: string } export declare namespace F { const a: string }',
+    consumer: `${lib} lib.F.b;`,
+    expected: { kind: 'export-removed', symbolPath: 'typeof F' },
+  },
 ];
 
 describe('breaks that used to read as patch', () => {
   it.each(breaks)('proves $name', async ({ before, after, consumer, expected }) => {
     expect([compiles(before, consumer), compiles(after, consumer)]).toEqual([true, false]);
     expect(await changes(before, after)).toContainEqual(expect.objectContaining({ ...expected, severity: 'major', confidence: 'proven' }));
+  });
+
+  it.each(needReview)('flags $name for review', async ({ before, after, consumer, expected }) => {
+    expect([compiles(before, consumer), compiles(after, consumer)]).toEqual([true, false]);
+    const result = await changes(before, after);
+    expect(result).toContainEqual(expect.objectContaining({ ...expected, severity: 'major', confidence: 'heuristic' }));
+    expect(result.filter((c) => c.confidence === 'proven')).toEqual([]);
   });
 
   it('keeps a lost write and a lost protected member at review level', async () => {
@@ -200,10 +301,33 @@ describe('changes no consumer can notice', () => {
     ['interface blocks joined into one', 'export interface I { a: string } export interface I { b(): void }', 'export interface I { a: string; b(): void }'],
     ['a type and a value declared in the other order', 'export type F = string; export declare const F: { a: string };', 'export declare const F: { a: string }; export type F = string;'],
     ['a protected member moved to a base', 'export declare class C { protected p: string }', 'export declare class B { protected p: string } export declare class C extends B {}'],
+    ['a callable constant given a named type', 'export declare const f: { (): void; version: string };', 'type F = { (): void; version: string }; export declare const f: F; export {};'],
+    ['a callable constant typed by an interface', 'export declare const f: { (): void; version: string };', 'interface F { (): void; version: string } export declare const f: F; export {};'],
+    ['an argument turned into rest arguments', 'export declare function f(): { send(x: string): void };', 'export declare function f(): { send(...x: string[]): void };'],
+    ['arguments written as a union of tuples', 'export declare function f(): { send(a: string): void };', 'export declare function f(): { send(...x: [string] | [string, number]): void };'],
+    ['a numeric key covered by an index signature', 'export declare function f(o: { [n: number]: string | undefined; 0?: string; x: number }): void;', 'export declare function f(o: { [n: number]: string | undefined; x: number }): void;'],
+    ['a key another member of a plain union accepts', 'export declare function f(o: { a: string; x?: string } | { b: string; x?: string }): void;', 'export declare function f(o: { a: string } | { b: string; x?: string }): void;'],
+    ['a class and its interface in the other order', 'export interface C { (): string; foo?(): void } export declare class C {}', 'export declare class C {} export interface C { (): string; foo?(): void }'],
     ['an implemented abstract member', 'export declare abstract class C { abstract a(): void }', 'export declare abstract class C { a(): void }'],
   ];
   it.each(same)('reports no break for %s', async (_name, before, after) => {
     expect((await changes(before, after)).filter((c) => c.severity === 'major' && !c.kind.startsWith('class-heritage'))).toEqual([]);
+  });
+});
+
+describe('members that move between an interface and an unexported base', () => {
+  const own = 'export interface I { a: string; f(): void }';
+  const moved = 'declare namespace N { interface B { a: string; f(): void } } export interface I extends N.B {} export {};';
+
+  it.each([['up', own, moved], ['down', moved, own]])('needs review when they move %s', async (_name, before, after) => {
+    const result = await changes(before, after);
+    expect(result.filter((c) => c.symbolPath === 'I.a' || c.symbolPath === 'I.f')).toHaveLength(2);
+    expect(result.filter((c) => c.confidence === 'proven')).toEqual([]);
+  });
+
+  it('proves the removal of a member the base does not have', async () => {
+    expect(await changes('export interface I { a: string; b: string }', moved)).toContainEqual(
+      expect.objectContaining({ kind: 'property-removed', symbolPath: 'I.b', confidence: 'proven' }));
   });
 });
 
@@ -214,6 +338,31 @@ describe('one declaration under several names', () => {
       'export declare class F { a: string }',
     );
     expect(result.filter((c) => c.confidence === 'proven')).toEqual([]);
+  });
+
+  it.each([['constant', 'namespace', 0], ['namespace', 'constant', 1]])(
+    'does not prove a removal when a %s becomes a %s', async (_from, _to, first) => {
+      const forms = [
+        'export interface F { x: string } export declare const F: { readonly a: string };',
+        'export interface F { x: string } export declare namespace F { const a: string }',
+      ];
+      const result = await changes(forms[first], forms[1 - first]);
+      expect(result).toEqual([expect.objectContaining({ symbolPath: 'typeof F', confidence: 'heuristic' })]);
+    });
+
+  it('proves a value that only a namespace lost, before and after a JSON round trip', async () => {
+    const before = await snapshot({
+      'index.d.ts': "export * as ns from './api.js'; export * from './api.js';",
+      'api.d.ts': 'export interface F { a: string } export declare const F: { new (): F };',
+    });
+    const after = await snapshot({
+      'index.d.ts': "export * as ns from './api.js'; export declare class F { a: string }",
+      'api.d.ts': 'export interface F { a: string }',
+    });
+    for (const [b, a] of [[before, after], JSON.parse(JSON.stringify([before, after]))]) {
+      expect(diff(b, a).changes).toContainEqual(
+        expect.objectContaining({ kind: 'export-removed', symbolPath: 'ns.typeof F', confidence: 'proven' }));
+    }
   });
 
   it('reports a change once when several subpaths serve it', async () => {
@@ -320,6 +469,27 @@ describe('one declaration under several names', () => {
     })).entrypoints['.'];
     expect(Object.keys(symbols).sort()).toEqual(['a', 'b']);
   });
+
+  it('reads files that re-export each other the same way in any order', async () => {
+    const release = (order: string[], y: string) => ({
+      'package.json': JSON.stringify({ name: 'pkg', exports: Object.fromEntries(order.map((k) => [`./${k}`, { types: `./${k}.d.ts` }])) }),
+      'a.d.ts': "export * as b from './b.js'; export declare const x: string;",
+      'b.d.ts': `export * as a from './a.js'; export declare const y: ${y};`,
+    });
+    expect(await changes(release(['a', 'b'], 'string'), release(['b', 'a'], 'string'))).toEqual([]);
+    expect(await changes(release(['a', 'b'], 'string'), release(['b', 'a'], 'number')))
+      .toContainEqual(expect.objectContaining({ kind: 'variable-type-changed', confidence: 'proven' }));
+  });
+
+  it('keeps what a file the entry point imports adds to an interface', async () => {
+    const release = (own: string, added: string) => ({
+      'index.d.ts': `import './extra.js'; export interface I { a: string; ${own} }`,
+      'extra.d.ts': `export {}; declare module './index.js' { interface I { ${added} } }`,
+    });
+    expect(await changes(release('b: string', 'c: string'), release('', 'b: string; c: string'))).toEqual([]);
+    expect(await changes(release('', 'b: string; c: string'), release('', 'c: string')))
+      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'I.b', confidence: 'proven' })]);
+  });
 });
 
 describe('a tarball that ships its source', () => {
@@ -347,6 +517,17 @@ describe('a tarball that ships its source', () => {
       .mockReturnValueOnce(release('export declare const a: string, b: string;'))
       .mockReturnValueOnce(release('export declare const a: string;', { 'src/index.ts': 'export const root = 2;' }));
     expect((await run()).changes).toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: './sub#b' })]);
+  });
+
+  it('is read from the next condition when the declared types were not published', async () => {
+    const missing = (dts: string) => release('export {};', {
+      'package.json': JSON.stringify({ name: 'pkg', exports: { '.': { types: './dist/mjs/index.d.ts', import: './dist/run.js' } } }),
+      'dist/run.d.ts': dts,
+    });
+    vi.spyOn(npm, 'resolveNpmSpec')
+      .mockReturnValueOnce(missing('export declare const a: string, gone: string;'))
+      .mockReturnValueOnce(missing('export declare const a: string;'));
+    expect((await run()).changes).toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath: 'gone' })]);
   });
 
   it('is not loaded through the tsconfig.json it was built with', () => {
