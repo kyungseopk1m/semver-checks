@@ -649,9 +649,11 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       }
       const call = (s: ApiFunctionSignature): string => [...s.typeParameters.map((t) => t.constraint?.text),
         ...s.parameters.map((p) => `${p.isRest} ${p.isOptional} ${p.type.text}`)].join();
-      const [had, has] = [oldSym, next].map((f) => f.signatures.filter((s) => !s.needsReceiver).map(call));
-      if (next.signatures.some((s) => s.needsReceiver) && (has.length < had.length ||
-          next.signatures.some((s) => s.needsReceiver && had.includes(call(s)) && !has.includes(call(s))))) {
+      const [had, has] = [oldSym, next].map((f) => ({
+        free: f.signatures.filter((s) => !s.needsReceiver).map(call),
+        bound: f.signatures.filter((s) => s.needsReceiver).map(call),
+      }));
+      if (has.bound.some((c) => !had.bound.includes(c)) && had.free.some((c) => !has.free.includes(c))) {
         changes.push({ kind: 'param-type-changed', severity: 'major', symbolPath: name,
           message: `'${name}' can no longer be called without its receiver`, confidence: 'heuristic' });
       }
@@ -1315,16 +1317,21 @@ function classifySignatureLists(
 
 // A member that left its interface or class for a base the package does not export under a
 // name of its own, or came from one. Consumers still see it, but its type there is
-// not in the snapshot, so the finding asks for review.
+// not in the snapshot, so the finding asks for review. The same goes for a member that
+// moved to or from a module augmentation.
 function gradeMovedMembers(
   name: string, changes: ApiChange[],
   oldIf: ApiInterfaceSymbol | ApiClassSymbol, newIf: ApiInterfaceSymbol | ApiClassSymbol,
 ): ApiChange[] {
   return changes.map((change) => {
-    const side = /^(?:property|interface-method)-removed$/.test(change.kind) ? newIf
+    const removed = /^(?:property|interface-method|class-property|class-method)-removed$/.test(change.kind);
+    const side = removed ? newIf
       : /^required-(?:property|interface-method|class-property)-added$/.test(change.kind) ? oldIf : undefined;
-    if (!side?.inheritedMembers?.includes(plainName(change.symbolPath.slice(name.length + 1)))) return change;
-    return { ...change, message: `${change.message} (${side === newIf ? 'now' : 'previously'} inherited from a base)`, confidence: 'heuristic' };
+    const member = plainName(change.symbolPath.slice(name.length + 1));
+    const origin = side?.augmentedMembers?.includes(member) ? 'added by a module augmentation'
+      : side?.inheritedMembers?.includes(member) ? 'inherited from a base' : undefined;
+    if (!origin) return change;
+    return { ...change, message: `${change.message} (${removed ? 'now' : 'previously'} ${origin})`, confidence: 'heuristic' };
   });
 }
 

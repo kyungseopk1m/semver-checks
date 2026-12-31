@@ -449,7 +449,23 @@ describe('one declaration under several names', () => {
       'canary.d.ts': `export {}; declare module './api.js' { interface A { ${optional} } }`,
     });
     expect(await changes(release('a: string; b: string', ''), release('a: string', 'b: string')))
-      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'A.b', confidence: 'proven' })]);
+      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'A.b', confidence: 'heuristic' })]);
+  });
+
+  it.each([
+    ['an interface', 'export interface Client { id: string }'],
+    ['a class', 'export declare class Client { id: string }'],
+  ])('asks for review when a member of %s moves into an augmentation', async (_, base) => {
+    const own = { 'index.d.ts': `${base} export interface Client { ping(): void; x: string }` };
+    const moved = {
+      'index.d.ts': `import './extra.js'; ${base}`,
+      'extra.d.ts': "import './index.js'; declare module './index.js' { interface Client { ping(): void; x: string } }",
+    };
+    for (const result of [await changes(own, moved), await changes(moved, own)]) {
+      expect(result).not.toEqual([]);
+      expect(result.filter((c) => c.confidence === 'proven')).toEqual([]);
+    }
+    expect(await changes(own, { 'index.d.ts': base })).toContainEqual(expect.objectContaining({ symbolPath: 'Client.x', confidence: 'proven' }));
   });
 
   it('does not report a member another optional file adds as removed', async () => {
@@ -659,6 +675,8 @@ describe('second review', () => {
     ['a receiver and an overload', 'function reset(): void;', '{ (): void; reset(this: { a: 1 }): void; reset(v: string): void }', 'const { reset } = lib.f; reset();'],
     ['a receiver and a wider parameter', 'function reset(v: string): void;', '{ (): void; reset(this: { a: 1 }, v: string | number): void }', "const { reset } = lib.f; reset('a');"],
     ['a receiver and a wider parameter on one overload', 'function reset(v: string): void; function reset(v: number): void;', '{ (): void; reset(this: { a: 1 }, v: string | boolean): void; reset(v: number): void }', "const { reset } = lib.f; reset('a');"],
+    ['a receiver and a wider parameter next to a new overload', 'function reset(v: string): void;', '{ (): void; reset(this: { a: 1 }, v: string | number): void; reset(): void }', "const { reset } = lib.f; reset('a');"],
+    ['a setter that drops a key', 'let config: { id: string; debug?: boolean };', '{ (): void; get config(): { id: string; debug?: boolean }; set config(v: { id: string }) }', "lib.f.config = { id: 'a', debug: true };"],
     ['a narrower setter of a generic type', 'let token: string | undefined;', 'Narrow<string>', 'lib.f.token = undefined;'],
     ['a narrower setter of a function', 'let on: () => string | undefined;', '{ (): void; get on(): () => string | undefined; set on(v: () => string) }', 'lib.f.on = () => undefined;'],
     ['a receiver on one generic overload', 'function parse<T extends string>(v: T): T; function parse<T extends number>(v: T): T;', '{ (): void; parse<T extends string>(this: { a: 1 }, v: T): T; parse<T extends number>(v: T): T }', "const { parse } = lib.f; parse('a');"],
@@ -694,6 +712,18 @@ describe('second review', () => {
     const release = (key: string) => `export declare function g(o: (x: { ${key}: string }) => void): void;`;
     expect(await oneBreak(release('id'), release('readonly id'), `${lib} lib.g((x) => { x.id = ''; });`))
       .toEqual([expect.objectContaining({ severity: 'major', confidence: 'heuristic' })]);
+  });
+
+  it.each([
+    ['clears a callback', '() => void', '(() => void) | null', '() => {}'],
+    ['takes anything', '{ a: string }', 'unknown', "{ a: '' }"],
+    ['takes any string', "'a' | 'b'", 'string', "'a'"],
+  ])('accepts a setter that %s', async (_, read, written, value) => {
+    expect(await compatible(
+      `export declare function f(): void; export declare namespace f { let on: ${read}; }`,
+      `export declare const f: { (): void; get on(): ${read}; set on(v: ${written}) };`,
+      `${lib} lib.f.on = ${value};`,
+    )).toEqual([]);
   });
 
   it('accepts a setter that was already narrower', async () => {
@@ -760,6 +790,7 @@ describe('second review', () => {
 
   it.each([
     ['a setter of a generic type', 'Accessor<boolean>', 'lib.f.debug = true;'],
+    ['a setter that also takes null', '{ (): void; get debug(): boolean; set debug(v: boolean | null) }', 'lib.f.debug = true;'],
     ['a wider setter', '{ (): void; get debug(): boolean; set debug(v: boolean | string) }', 'lib.f.debug = true;'],
     ['a setter', '{ (): void; get debug(): boolean; set debug(v: boolean) }', 'lib.f.debug = true;'],
     ['a mapped type that drops readonly', '(() => void) & Writable<{ readonly debug: boolean }>', 'lib.f.debug = true;'],

@@ -109,6 +109,9 @@ export interface ApiInterfaceSymbol {
   // Optional for backward compatibility with snapshots produced before 0.6.1;
   // absent is "unknown", not "no bases", and the diff skips the comparison.
   heritage?: string[];
+  // Names that `declare module` blocks add in other files. Consumers see them only when
+  // they load those files.
+  augmentedMembers?: string[];
   // Names the bases contribute, whether or not the package exports them. Absent for
   // older snapshots, without a base and when a base did not resolve.
   inheritedMembers?: string[];
@@ -217,6 +220,9 @@ export interface ApiClassSymbol {
   // Public instance names contributed by the resolved base, including indirect
   // ancestors. Absent for unresolved bases and older snapshots.
   inheritedMembers?: string[];
+  // Names that `declare module` blocks add in other files. Consumers see them only when
+  // they load those files.
+  augmentedMembers?: string[];
   // True when the class declares a private or protected instance member (`#x`
   // included). TypeScript compares such a class nominally: an object literal with
   // every public member still cannot be assigned where the class type is expected,

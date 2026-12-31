@@ -315,7 +315,7 @@ function hasUnresolvedStar(file: SourceFile, seen = new Set<SourceFile>()): bool
 
 // Every declaration file of a package is loaded, so an interface also shows what an
 // optional file such as `react/canary` adds to it with `declare module 'react'`. Whether
-// a consumer sees those members depends on what they import, so none are listed.
+// a consumer sees those members depends on what they import, so only their names are kept.
 function isAugmentation(d: Node): boolean {
   return ts.isExternalModule(d.getSourceFile().compilerNode) &&
     d.getAncestors().some((a) => Node.isModuleDeclaration(a) && ambientModuleName(a) !== null);
@@ -372,7 +372,13 @@ function convertValue(name: string, valueDecls: Node[]): ApiSymbol | null {
     const symbol = convertDeclaration(name, primary);
     if (symbol?.kind !== 'interface' && symbol?.kind !== 'class') return symbol;
     const blocks = valueDecls.filter((d) => d !== primary && Node.isInterfaceDeclaration(d));
-    return blocks.length ? mergeInterfaceBlocks(symbol, blocks.map((d) => convertInterface(name, d))) : symbol;
+    // The checker merges other files into the type, not into the declaration's own symbol.
+    const augmentedMembers = primary.getType().getSymbol()?.getDeclarations().some(isAugmentation)
+      ? primary.getType().getProperties().filter((p) => p.getDeclarations().some(isAugmentation)).map((p) => p.getName()) : [];
+    return {
+      ...(blocks.length ? mergeInterfaceBlocks(symbol, blocks.map((d) => convertInterface(name, d))) : symbol),
+      ...(augmentedMembers.length ? { augmentedMembers } : {}),
+    };
   } catch (err) {
     if (process.env['SEMVER_CHECKS_VERBOSE']) {
       process.stderr.write(`[semver-checks] warning: could not analyze '${name}': ${err}\n`);
@@ -426,6 +432,16 @@ function isHidden(p: MorphSymbol): boolean {
   return p.getName().startsWith('__@') || p.getDeclarations().some((d) => d.getFirstChildByKind(SyntaxKind.PrivateIdentifier));
 }
 
+// Assignable is not enough: a literal with a key that only the getter's type has is rejected.
+function takesAll(checker: ts.TypeChecker, written: ts.Type, read: ts.Type): boolean {
+  if (written.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
+  const members = (t: ts.Type): ts.Type[] => (t.isUnion() ? t.types : [t]);
+  const text = (t: ts.Type): string => checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation);
+  const taken = new Set(members(written).map(text));
+  return checker.isTypeAssignableTo(read, written) &&
+    members(read).every((t) => !(t.flags & ts.TypeFlags.StructuredOrInstantiable) || taken.has(text(t)));
+}
+
 function callableProperties(node: Node): ApiSymbol[] {
   // Members of a named or mapped type are listed too: moving an inline type into an
   // alias, an interface or a class must not look like a removal.
@@ -439,11 +455,11 @@ function callableProperties(node: Node): ApiSymbol[] {
       const propType = p.getTypeAtLocation(node);
       const declaration = p.getValueDeclaration() as { getTypeNode?: () => Node | undefined } | undefined;
       const checker = node.getProject().getTypeChecker().compilerObject;
-      const read = p.getDeclarations().find(Node.isGetAccessorDeclaration)?.getReturnType();
-      const written = p.getDeclarations().find(Node.isSetAccessorDeclaration)?.getParameters()[0]?.getType();
+      const read = p.getDeclarations().find(Node.isGetAccessorDeclaration)?.getReturnType().compilerType;
+      const written = p.getDeclarations().find(Node.isSetAccessorDeclaration)?.getParameters()[0]?.getType().compilerType;
       const flags = {
         ...(isReadonlySymbol(p.compilerSymbol) ? { isReadonly: true as const } : {}),
-        ...(read && written && !checker.isTypeAssignableTo(read.compilerType, written.compilerType) ? { narrowWrite: true as const } : {}),
+        ...(read && written && !takesAll(checker, written, read) ? { narrowWrite: true as const } : {}),
         valueExport: true as const,
       };
       const calls = propType.getCallSignatures();
