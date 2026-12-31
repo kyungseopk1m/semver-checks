@@ -23,7 +23,15 @@ type BaseLookup = (name: string) => BaseDeclaration | undefined;
 // inherited into the instance type an interface extending it gets.
 // An inherited name is stored as the compiler knows it, an own one as it is written:
 // `x-id` against `"x-id"` or `['x-id']`.
-export const plainName = (name: string): string => name.replace(/^\[?(["'])(.*)\1\]?$/, '$2');
+export function plainName(name: string): string {
+  const quoted = /^\[?((["']).*\2)\]?$/.exec(name)?.[1];
+  if (!quoted) return name;
+  try {
+    return JSON.parse(quoted);
+  } catch {
+    return quoted.slice(1, -1);
+  }
+}
 
 function baseMemberNames(base: BaseDeclaration): string[] {
   if (base.kind === 'interface') return [...base.properties.map((p) => p.name), ...base.methods.map((m) => m.name)];

@@ -257,8 +257,8 @@ export interface ApiNamespaceSymbol {
   name: string;
   symbols: Record<string, ApiSymbol>;
   // Files that re-export each other as namespaces are listed once per entry point. A
-  // repeat has an empty map and names the path of the listing, '' for the entry itself.
-  sameAs?: string;
+  // repeat has an empty map and names the path of the listing, empty for the entry itself.
+  sameAs?: string[];
 }
 
 export type ApiSymbol =

@@ -170,18 +170,24 @@ let directPairs = new Map<ApiSymbol | undefined, Set<ApiSymbol | undefined>>();
 let reportedFor = new WeakMap<ApiSymbol, WeakMap<ApiSymbol, Set<string>>>();
 
 // The members behind each `sameAs`, and the pairs of namespaces compared so far: a loop
-// between modules ends at the first pair it meets again.
+// between modules ends at the first pair it meets again. Repeats wait in a queue, since
+// two loops of different length can take more steps than the call stack holds.
 let loopListings = new WeakMap<ApiSymbol, Record<string, ApiSymbol>>();
 let comparedNamespaces = new WeakMap<object, WeakSet<object>>();
+let queuedRepeats: Array<() => ApiChange[]> = [];
 
 function linkLoops(entry: Record<string, ApiSymbol>): void {
-  const find = (symbols: Record<string, ApiSymbol>, at: string): Record<string, ApiSymbol> | undefined => {
-    if (!at) return symbols;
-    for (const [name, symbol] of Object.entries(symbols)) {
-      if (symbol.kind !== 'namespace' || !(at === name || at.startsWith(`${name}.`))) continue;
-      return find(symbol.symbols, at.slice(name.length + 1));
+  const find = (at: string[]): Record<string, ApiSymbol> | undefined => {
+    let symbols = entry;
+    for (let i = 0; i < at.length; i++) {
+      let key = at[i];
+      // Members of a namespace merged with a value are listed as `value.member`.
+      while (symbols[key]?.kind !== 'namespace' && i + 1 < at.length) key += `.${at[++i]}`;
+      const next = symbols[key];
+      if (next?.kind !== 'namespace') return undefined;
+      symbols = next.symbols;
     }
-    return undefined;
+    return symbols;
   };
   const seen = new Set<object>();
   const visit = (symbols: Record<string, ApiSymbol>): void => {
@@ -189,7 +195,7 @@ function linkLoops(entry: Record<string, ApiSymbol>): void {
     seen.add(symbols);
     for (const symbol of Object.values(symbols)) {
       if (symbol.kind !== 'namespace') continue;
-      const listing = symbol.sameAs === undefined ? undefined : find(entry, symbol.sameAs);
+      const listing = symbol.sameAs === undefined ? undefined : find(symbol.sameAs);
       if (listing) loopListings.set(symbol, listing);
       visit(symbol.symbols);
     }
@@ -320,7 +326,9 @@ export function classifyChanges(oldSnap: ApiSnapshot, newSnap: ApiSnapshot): Api
         if (!Array.isArray(chain)) return;
         return missing?.find(m => chain.includes(m.pkg) && (!m.names || m.names.includes(root)))?.pkg;
       }));
+      for (const compareRepeat of queuedRepeats) changes.push(...compareRepeat());
     } finally {
+      queuedRepeats = [];
       clearVarianceScope();
     }
   }
@@ -346,9 +354,8 @@ function classifySymbolMap(
   for (const name of Object.keys(oldSymbols)) {
     if (!newSymbols[name] && !repeated(name)) {
       const dependency = unresolvedOrigin?.(name);
-      const dot = name.lastIndexOf('.');
-      const owner = newSymbols[name.slice(0, dot)] ?? newSymbols[`typeof ${name.slice(0, dot)}`];
-      const moved = owner?.kind === 'function' && owner.dependencyProperties?.includes(name.slice(dot + 1));
+      const moved = Object.entries(newSymbols).some(([owner, symbol]) => symbol.kind === 'function' &&
+        symbol.dependencyProperties?.some((p) => name === `${owner.replace(/^typeof /, '')}.${p}`));
       changes.push({
         kind: 'export-removed',
         severity: 'major',
@@ -624,7 +631,10 @@ function classifySymbolChanges(name: string, oldSym: ApiSymbol, newSym: ApiSymbo
       const repeats = oldSym.sameAs !== undefined || next.sameAs !== undefined;
       if (repeats && comparedNamespaces.get(from)?.has(to)) return [];
       comparedNamespaces.set(from, (comparedNamespaces.get(from) ?? new WeakSet()).add(to));
-      return classifySymbolMap(from, to, `${name}.`, undefined, true);
+      const members = () => classifySymbolMap(from, to, `${name}.`, undefined, true);
+      if (!repeats) return members();
+      queuedRepeats.push(members);
+      return [];
     }
     default:
       return [];

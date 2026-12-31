@@ -882,4 +882,98 @@ describe('second review', () => {
     expect(await run({ require: './c.js', default: './fallback.js' },
       { ...c, 'fallback.d.ts': 'export declare const x: string;' }, { ...c, ...y })).toContainEqual(gone);
   });
+
+  const ring = (size: number, last = 'string') => {
+    const file = (i: number) => (i === 0 ? 'index' : `m${i}`);
+    return Object.fromEntries(Array.from({ length: size }, (_, i) => [`${file(i)}.d.ts`,
+      `export * as next from './${file((i + 1) % size)}.js'; export declare const x: ${i === size - 1 ? last : 'string'};`]));
+  };
+
+  it('compares module loops of different length', async () => {
+    const before = await snapshot(ring(50));
+    expect(diff(before, await snapshot(ring(51))).changes).toEqual([]);
+    const broken = diff(before, await snapshot(ring(51, 'number')));
+    expect(broken.recommended).toBe('major');
+    expect(broken.changes).toContainEqual(expect.objectContaining({ symbolPath: `${'next.'.repeat(50)}x`, confidence: 'proven' }));
+  });
+
+  it('tells a quoted name with a dot from a nested namespace', async () => {
+    const release = (...names: string[]) => ({
+      'index.d.ts': `export * as a from './a.js'; ${names.map((n) => `export * as ${n} from './b.js';`).join(' ')} export declare const value: number;`,
+      'a.d.ts': "export * as b from './other.js';",
+      'other.d.ts': 'export declare const wrong: number;',
+      'b.d.ts': "export * as self from './b.js'; export declare const right: string;",
+    });
+    expect(await changes(release('alias', '"a.b"'), release('"a.b"', 'alias'))).toEqual([]);
+  });
+
+  it('accepts a rest parameter that is no longer readonly', async () => {
+    const f = (list: string) => `export declare function f(): { send(...x: ${list}): void };`;
+    expect(await compatible(f('readonly string[]'), f('string[]'), `${lib} const a: readonly string[] = ['a']; lib.f().send(...a);`)).toEqual([]);
+    expect(await compatible(f('readonly [string, number]'), f('[string, number]'), `${lib} lib.f().send('a', 1);`)).toEqual([]);
+    expect(await compatible(f('readonly [string] | readonly [string, number]'), f('[string] | [string, number]'), `${lib} lib.f().send('a', 1);`)).toEqual([]);
+  });
+
+  it.each([
+    ['a name with a dot', '', "'x.y'", 'f.x.y'],
+    ['a type of the same name', 'export interface f {}', 'x', 'f.x'],
+  ])('asks for review when a property with %s moves to a dependency', async (_, type, key, symbolPath) => {
+    const release = (index: string) => ({
+      'index.d.ts': `${index} ${type}`,
+      'node_modules/dep/package.json': JSON.stringify({ name: 'dep', types: './index.d.ts' }),
+      'node_modules/dep/index.d.ts': `export interface Dep { ${key}: string }`,
+    });
+    expect(await changes(
+      release(`export declare const f: { (): void; ${key}: string };`),
+      release("import type { Dep } from 'dep'; export declare const f: (() => void) & Dep;"),
+    )).toEqual([expect.objectContaining({ kind: 'export-removed', symbolPath, confidence: 'heuristic' })]);
+  });
+
+  it('finds a module listed inside a namespace that is merged with a value', async () => {
+    const release = (merged: string, x: string) => ({
+      'index.d.ts': `import * as b from './b.js'; export declare function f(): void; ${merged} export * as z from './b.js';`,
+      'b.d.ts': `export * as self from './b.js'; ${x}`,
+    });
+    expect(await changes(release('', 'export declare const x: string;'), release('export declare namespace f { export { b }; }', '')))
+      .toContainEqual(expect.objectContaining({ kind: 'export-removed', symbolPath: 'z.x', confidence: 'proven' }));
+  });
+
+  it('finds an inherited member its class now declares as a computed name', async () => {
+    const result = await compatible(
+      `declare class A { 'x-id': string } export declare class C extends A {} export {};`,
+      `export declare class C { ['x-id']: string }`,
+      `${lib} new lib.C()['x-id'].toUpperCase();`,
+    );
+    expect(result.filter((c) => c.confidence === 'proven' && c.severity === 'major')).toEqual([]);
+  });
+
+  it('finds an inherited member whose name needs escaping', async () => {
+    const result = await compatible(
+      `declare class A { 'a"b': string } export declare class C extends A {} export {};`,
+      `export declare class C { 'a"b': string }`,
+      `${lib} new lib.C()['a"b'].toUpperCase();`,
+    );
+    expect(result.filter((c) => c.confidence === 'proven' && c.severity === 'major')).toEqual([]);
+  });
+
+  it.each([
+    ['reports a removal from', ['x', 'y'], ['v', 'v'], ['x'], {}],
+    ['ignores the file behind a condition after', ['x', 'x'], ['x', 'y'], [], {}],
+    ['reads a types condition that names a script as', ['v', 'v'], ['x', 'y'], ['x'], { types: './node.js' }],
+    ['reads a versioned types condition that names a script as', ['v', 'v'], ['x', 'y'], ['x'], { 'types@>=5': './node.js', types: './missing.d.ts' }],
+  ])('%s the first exports condition that applies', async (_, shared, node, removed, leading) => {
+    const release = (i: number) => {
+      const dir = write({
+        'package.json': JSON.stringify({ name: 'pkg', type: 'module',
+          exports: { ...(Object.keys(leading).length ? leading : { types: './missing.d.ts' }), require: './shared.js', default: './shared.js', node: './node.js' } }),
+        'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, module: 'ESNext', moduleResolution: 'bundler' }, include: ['**/*.d.ts'] }),
+        'shared.d.ts': `export declare const ${shared[i]}: string;`,
+        'node.d.ts': `export declare const ${node[i]}: string;`,
+      });
+      return { projectPath: dir, tmpDir: dir };
+    };
+    vi.spyOn(npm, 'resolveNpmSpec').mockReturnValueOnce(release(0)).mockReturnValueOnce(release(1));
+    const result = await compare({ oldSource: { type: 'npm', spec: 'pkg@1.0.0' }, newSource: { type: 'npm', spec: 'pkg@1.0.1' } });
+    expect(result.changes.filter((c) => c.kind === 'export-removed').map((c) => c.symbolPath)).toEqual(removed);
+  });
 });

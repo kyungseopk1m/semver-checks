@@ -125,9 +125,6 @@ function typesCandidatesFromExportsValue(
   // declaration files of the *same* extension, the ESM surface stays the one
   // analyzed rather than silently flipping to CJS.
   const PRIORITY_CONDS = ['import', 'require', 'node', 'node-addons', 'browser', 'module', 'default'];
-  // The conditions the compiler applies to an `import`. What sits behind another one is
-  // only substituted when these lead nowhere.
-  const APPLIED_CONDS = ['import', 'node', 'default'];
   const out: string[] = [];
   const leading: string[] = [];
   // Substituted candidates stay in their own list so they can rank below every
@@ -136,18 +133,9 @@ function typesCandidatesFromExportsValue(
   // target, since the declaration-first sort runs across whatever list it is given.
   const substituted: string[] = [];
   const notApplied: string[] = [];
-  const visitCondition = (cond: string, v: unknown): void => {
-    const start = substituted.length;
-    visit(v);
-    if (!APPLIED_CONDS.includes(cond)) notApplied.push(...substituted.splice(start));
-  };
   const visit = (v: unknown): void => {
     if (typeof v === 'string') {
       if (isDtsPath(v)) out.push(v);
-      else if (allowSubstitution) {
-        const d = dtsForJs(v);
-        if (d) substituted.push(d);
-      }
       return;
     }
     // An `exports` value can be a fallback array (e.g. `[{ types, default }, "./x.js"]`).
@@ -177,20 +165,34 @@ function typesCandidatesFromExportsValue(
           if (leads) leading.push(...out.splice(0));
         }
       }
-      for (const cond of PRIORITY_CONDS) if (obj[cond] !== undefined) visitCondition(cond, obj[cond]);
+      for (const cond of PRIORITY_CONDS) if (obj[cond] !== undefined) visit(obj[cond]);
       for (const [k, cv] of Object.entries(obj)) {
         if (k === 'types' || k.startsWith('types@') || PRIORITY_CONDS.includes(k)) continue;
-        visitCondition(k, cv);
+        visit(cv);
+      }
+    }
+  };
+  // Runtime targets are read the way the compiler does it for an `import`: the first
+  // condition that applies wins, in written order. The others are a last resort.
+  const APPLIED_CONDS = ['types', 'import', 'node', 'default'];
+  const substitute = (v: unknown, applies: boolean): void => {
+    if (typeof v === 'string') {
+      const d = isDtsPath(v) ? null : dtsForJs(v);
+      if (d) (applies ? substituted : notApplied).push(d);
+    } else if (Array.isArray(v)) {
+      for (const item of v) substitute(item, applies);
+    } else if (v && typeof v === 'object') {
+      for (const [k, cv] of Object.entries(v)) {
+        substitute(cv, applies && (APPLIED_CONDS.includes(k) || (k.startsWith('types@') && typesConditionApplies(k))));
       }
     }
   };
   visit(value);
+  if (allowSubstitution) substitute(value, true);
   const seen = new Set<string>();
   const deduped = (paths: string[]): string[] => paths.filter((p) => (seen.has(p) ? false : (seen.add(p), true)));
   const dedupedDtsFirst = (paths: string[]): string[] =>
     deduped([...paths.filter((p) => p.endsWith('.d.ts')), ...paths.filter((p) => !p.endsWith('.d.ts'))]);
-  // With runtime-only conditions, preserve import before require. A
-  // substituted .d.ts can be a CJS export assignment with no ESM names.
   return { declared: [...deduped(leading), ...dedupedDtsFirst(out)], substituted: deduped([...substituted, ...notApplied]) };
 }
 

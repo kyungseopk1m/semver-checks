@@ -171,9 +171,9 @@ function sharedSymbol<T extends ApiSymbol | null>(node: Node, key: string, build
 // once per entry point and every repeat points to that listing with `sameAs`. Only a
 // file that leads to no repeat reads the same everywhere and is kept between entries.
 const fileExports = new WeakMap<SourceFile, Record<string, ApiSymbol>>();
-let listedAt = new Map<SourceFile, string>();
+let listedAt = new Map<SourceFile, string[]>();
 let repeats = 0;
-function collectFileExports(file: SourceFile, enclosing: Map<Node, string> = new Map(), at = ''): Record<string, ApiSymbol> {
+function collectFileExports(file: SourceFile, enclosing: Map<Node, string[]> = new Map(), at: string[] = []): Record<string, ApiSymbol> {
   const known = fileExports.get(file);
   if (known) return known;
   const before = repeats;
@@ -194,8 +194,8 @@ function collectFileExports(file: SourceFile, enclosing: Map<Node, string> = new
 // two different names still gets its members listed under both.
 function collectContainerExports(
   container: SourceFile | ModuleDeclaration,
-  enclosing: Map<Node, string> = new Map(),
-  at = '',
+  enclosing: Map<Node, string[]> = new Map(),
+  at: string[] = [],
 ): Record<string, ApiSymbol> {
   const result: Record<string, ApiSymbol> = {};
 
@@ -266,7 +266,7 @@ function collectContainerExports(
       const foreign = file?.isInNodeModules() && !container.getSourceFile().isInNodeModules();
       const looped = moduleDecls.find((d) => enclosing.has(d));
       const sameAs = looped ? enclosing.get(looped) : file && listedAt.get(file);
-      const path = at ? `${at}.${name}` : name;
+      const path = [...at, name];
       if (sameAs !== undefined) repeats++;
       else for (const md of file ? (foreign ? [] : [file]) : moduleDecls) {
         Object.assign(nsSymbols, Node.isSourceFile(md)

@@ -197,8 +197,11 @@ export function findTypeLoss(
     if (oldCall.typeParameters || newCall.typeParameters) return undefined;
     // Position by position, a lost combination such as `[string, number]` does not show.
     const [oldList, newList] = [restOf(oldCall), restOf(newCall)];
-    if (oldList && newList && oldCall.parameters.length === newCall.parameters.length &&
-        !(oldList.flags & ts.TypeFlags.Instantiable) && !checker.isTypeAssignableTo(oldList, newList)) {
+    // A readonly list can be spread into a call but not assigned, so it says nothing here.
+    const tuples = oldList && (oldList.isUnion() ? oldList.types : [oldList]).every((l) =>
+      checker.isTupleType(l) && !((l as ts.TypeReference).target as ts.TupleType).readonly);
+    if (tuples && newList && oldCall.parameters.length === newCall.parameters.length &&
+        !checker.isTypeAssignableTo(oldList, newList)) {
       return checker.typeToString(oldList);
     }
     for (let i = 0; i < positions(oldCall, newCall); i++) {
