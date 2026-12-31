@@ -136,7 +136,7 @@ A published package is read from the declarations it ships, even when the tarbal
 
 A missing export from an unresolved dependency gets a heuristic MAJOR. A named re-export covers only the listed names. A star re-export covers names from that dependency. Local exports and removals from resolved modules keep their usual classification.
 
-An export that is still written but whose source did not resolve gets a heuristic MAJOR, however many files it passes through. Under `export * as ns`, an unresolved star makes every missing name heuristic. So does an unresolved import for the properties of a callable constant, and an index signature that can still answer for them.
+An export that is still written but whose source did not resolve gets a heuristic MAJOR, however many files it passes through. Under `export * as ns`, an unresolved star makes every missing name heuristic. So does an unresolved import for the properties of a callable constant, and an index signature that can still answer for them. A member also needs review when every function has it, such as `name`, or when its owner became a class, an object or an enum.
 
 ### Version metadata
 
