@@ -52,8 +52,8 @@ The [first run of the third suite](../scripts/gate/third/baseline.json) returned
 | Runtime behavior | The analyzer reads TypeScript types. It cannot detect a change in side effects or returned values when the declarations stay the same. |
 | Missing dependencies | Unresolved imports can hide changes. A dependency resolved on just one side can produce a review warning. Check both installations and stderr. |
 | Entry points | The analyzer selects one declaration per entry. A package can expose different ESM, CommonJS or compiler-specific types. A package that ships separate `.d.ts` and `.d.mts` files reports a change once for each. New names that `declare module` adds to the entry file from another file are not listed. |
-| Complex types | Equivalent type rewrites can trigger review. Changes to a private type that an export mentions by name, to `export import` aliases, deeply recursive types or truncated type guards can go undetected. |
-| Classes and overloads | Changes to protected member types, source method overload order or constructors inherited through generic and mixin bases can be missed. |
+| Complex types | Equivalent type rewrites can trigger review. Changes to a private type that an export mentions by name, to `export import` aliases, deeply recursive types or truncated type guards can go undetected. So can an optional key dropped inside an index signature, `Record`, `Partial` or an intersection. |
+| Classes and overloads | Changes to protected member types, source method overload order or constructors inherited through generic and mixin bases can be missed. So can a setter that narrows in a generic type or takes a function. |
 | Inference | The analyzer tests a limited set of calls and type arguments. Different arguments or compiler settings can lead to different results. |
 | Version literals | A numeric update to a complete readonly version record stays review-only. Consumers that pin a literal such as `const minor: 3 = version.minor` can still break. |
 
