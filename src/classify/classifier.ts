@@ -1318,8 +1318,9 @@ function classifySignatureLists(
 
 // A member that left its interface or class for a base the package does not export under a
 // name of its own, or came from one. Consumers still see it, but its type there is
-// not in the snapshot, so the finding asks for review. The same goes for a member of a
-// merged block that moved to or from a module augmentation.
+// not in the snapshot, so the finding asks for review. The same goes for a member that moved
+// into a module augmentation. One that moved out is new to consumers who never loaded that
+// file, as with `react/canary`, unless a merged block hides where it was before.
 function gradeMovedMembers(
   name: string, changes: ApiChange[],
   oldIf: ApiInterfaceSymbol | ApiClassSymbol, newIf: ApiInterfaceSymbol | ApiClassSymbol,
@@ -1329,8 +1330,9 @@ function gradeMovedMembers(
     const side = removed ? newIf
       : /^required-(?:property|interface-method|class-property)-added$/.test(change.kind) ? oldIf : undefined;
     const member = change.symbolPath.slice(name.length + 1);
-    const merged = (removed ? oldIf : newIf).mergedMembers?.includes(member);
-    const origin = merged && side?.augmentedMembers?.includes(member) ? 'added by a module augmentation'
+    const instance = !removed || !('constructorSignatures' in oldIf) ||
+      ![...oldIf.properties, ...oldIf.methods].some((m) => m.name === member && m.isStatic);
+    const origin = instance && side?.augmentedMembers?.includes(member) && (removed || newIf.mergedMembers?.includes(member)) ? 'added by a module augmentation'
       : side?.inheritedMembers?.includes(plainName(member)) ? 'inherited from a base' : undefined;
     if (!origin) return change;
     return { ...change, message: `${change.message} (${removed ? 'now' : 'previously'} ${origin})`, confidence: 'heuristic' };

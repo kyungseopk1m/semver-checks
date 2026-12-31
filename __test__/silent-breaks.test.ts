@@ -449,7 +449,7 @@ describe('one declaration under several names', () => {
       'canary.d.ts': `export {}; declare module './api.js' { interface A { ${optional} } }`,
     });
     expect(await changes(release('a: string; b: string', ''), release('a: string', 'b: string')))
-      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'A.b', confidence: 'proven' })]);
+      .toEqual([expect.objectContaining({ kind: 'property-removed', symbolPath: 'A.b', confidence: 'heuristic' })]);
   });
 
   it.each([
@@ -466,6 +466,24 @@ describe('one declaration under several names', () => {
       expect(result.filter((c) => c.confidence === 'proven')).toEqual([]);
     }
     expect(await changes(own, { 'index.d.ts': base })).toContainEqual(expect.objectContaining({ symbolPath: 'Client.x', confidence: 'proven' }));
+  });
+
+  it('asks for review when a member behind a namespace moves into an augmentation', async () => {
+    const release = (own: string, extra: object) => ({
+      'index.d.ts': `import './extra.js'; export * as api from './api.js';`,
+      'api.d.ts': `export interface Client { id: string; ${own} }`, 'extra.d.ts': 'export {};', ...extra,
+    });
+    expect(await changes(release('ping(): void', {}), release('', { 'extra.d.ts': "import './api.js'; declare module './api.js' { interface Client { ping(): void } }" })))
+      .toEqual([expect.objectContaining({ symbolPath: 'api.Client.ping', severity: 'major', confidence: 'heuristic' })]);
+  });
+
+  it('proves a required member that only an optional file added before', async () => {
+    const release = (own: string, optional: string) => ({
+      'index.d.ts': `export interface A { a: string; ${own} }`,
+      'canary.d.ts': `export {}; declare module './index.js' { interface A { ${optional} } }`,
+    });
+    expect(await changes(release('', 'b: string'), release('b: string', '')))
+      .toEqual([expect.objectContaining({ kind: 'required-property-added', symbolPath: 'A.b', confidence: 'proven' })]);
   });
 
   it('does not report a member another optional file adds as removed', async () => {
