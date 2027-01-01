@@ -2,13 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.19.0] - Unreleased
+## [0.19.0] - 2027-01-01
 
 ### Upgrading
 
 - Add `class-became-abstract` and `class-abstract-member-added` to exhaustive `ChangeKind` switches and mappings.
 - Expect new findings in releases that 0.18.0 passed. Namespaces, merged declarations and inline object types were partly unread before, so a gate that was green can fail on a real break.
 - A name exported as both a type and a value now has two symbol paths, `Foo` and `typeof Foo`, and a string export name that holds a dot or a space is quoted. Regenerate saved snapshots on both sides before comparing them.
+- A `const` exported next to a type of the same name, such as `type Status = (typeof Status)[keyof typeof Status]`, is now compared on its type half too. A new member is a proven major, as it already was for a plain union alias, so `--strict` fails where 0.18.0 only asked for review.
 
 ### Detection
 
